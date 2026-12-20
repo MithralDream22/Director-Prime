@@ -41,7 +41,7 @@ FOSS has had an ergonomics problem for decades: the code underneath is solid, bu
 | [gifenc](https://github.com/mattdesl/gifenc) — GIF file writing (LZW) and palette quantisation | Matt DesLauriers | MIT | [GitHub Sponsors](https://github.com/sponsors/mattdesl) |
 | [omggif](https://github.com/deanm/omggif) — GIF decoding | Dean McNamee | MIT | — |
 | [yt-dlp](https://github.com/yt-dlp/yt-dlp) — downloading posts on the desktop (your system's copy, or the official build fetched on request; not bundled) | yt-dlp contributors | Unlicense | — |
-| [FxEmbed / fxtwitter](https://github.com/FxEmbed/FxEmbed) — the public API that finds the video, GIF or pictures of an X/Twitter post (a free third-party service) | FxEmbed contributors | MIT | [GitHub Sponsors](https://github.com/sponsors/dangeredwolf) |
+| [FxEmbed / fxtwitter](https://github.com/FxEmbed/FxEmbed) — the public API that finds the video, GIF or pictures of an X/Twitter post (a free third-party service) | FxEmbed contributors | MIT | — |
 | [Bluesky / AT Protocol](https://atproto.com) — the open API used to find Bluesky posts and download the original uploads | Bluesky Social PBC and contributors | MIT / Apache-2.0 | — |
 | [Gifski](https://gif.ski) — optional extra GIF encoder on the desktop, used only if you installed it yourself (not bundled) | Kornel Lesiński | AGPL-3.0 | [gif.ski](https://gif.ski) |
 | [Electron](https://www.electronjs.org) and [electron-builder](https://www.electron.build) — the Linux desktop app | OpenJS Foundation and contributors; electron-builder contributors | MIT | [OpenJS Foundation](https://openjsf.org) |
