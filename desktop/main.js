@@ -6,7 +6,7 @@
 //   library.json  ← which sources are used, projects, export records, drafts
 // Extra source folders can be added in the library; they are scanned the same way as Inbox.
 
-const { app, BrowserWindow, protocol, shell, ipcMain, dialog, Menu, clipboard } = require('electron');
+const { app, BrowserWindow, protocol, shell, ipcMain, dialog, Menu, clipboard, net } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
 const crypto = require('node:crypto');
@@ -219,6 +219,128 @@ ipcMain.handle('gifski:encode', async (_e, { frames, fps, quality, loop, width }
     return await fs.promises.readFile(out);
   } finally { fs.promises.rm(dir, { recursive: true, force: true }).catch(() => {}); }
 });
+// ------------------------------------------------------------------ downloading posts with yt-dlp
+// Uses your system's yt-dlp (sudo pacman -S yt-dlp), or one Director Prime downloads from yt-dlp's GitHub
+// releases into its own data folder (and can update). Files go straight into the Inbox.
+
+const { spawn } = require('node:child_process');
+const YT_ASSET = process.platform === 'win32' ? 'yt-dlp.exe' : process.platform === 'darwin' ? 'yt-dlp_macos' : 'yt-dlp_linux';
+const ownYtdlp = () => path.join(app.getPath('userData'), 'bin', process.platform === 'win32' ? 'yt-dlp.exe' : 'yt-dlp');
+function onPath(name) {
+  const dirs = (process.env.PATH || '/usr/bin:/bin').split(path.delimiter).concat(['/usr/bin', '/usr/local/bin', path.join(os.homedir(), '.local', 'bin')]);
+  for (const d of dirs) { const f = path.join(d, name); try { fs.accessSync(f, fs.constants.X_OK); return f; } catch { /* next */ } }
+  return null;
+}
+function ytdlpPath() {
+  if (prefs.ytdlpPath) { try { fs.accessSync(prefs.ytdlpPath, fs.constants.X_OK); return { path: prefs.ytdlpPath, own: false }; } catch { /* gone */ } }
+  const sys = onPath(process.platform === 'win32' ? 'yt-dlp.exe' : 'yt-dlp');
+  if (sys) return { path: sys, own: false };
+  try { fs.accessSync(ownYtdlp(), fs.constants.X_OK); return { path: ownYtdlp(), own: true }; } catch { return null; }
+}
+const runText = (bin, args) => new Promise((res) => execFile(bin, args, { timeout: 15000 }, (err, so) => res(err ? null : String(so).trim())));
+ipcMain.handle('dl:status', async () => {
+  const y = ytdlpPath();
+  return { ytdlp: y?.path || null, own: !!y?.own, version: y ? await runText(y.path, ['--version']) : null, ffmpeg: !!onPath('ffmpeg'), cookies: prefs.dlCookies || '' };
+});
+ipcMain.handle('dl:set-cookies', (_e, browser) => { prefs.dlCookies = browser || ''; savePrefs(); return true; });
+ipcMain.handle('dl:install', async () => {
+  // the official standalone build from yt-dlp's GitHub releases
+  const url = `https://github.com/yt-dlp/yt-dlp/releases/latest/download/${YT_ASSET}`;
+  const r = await net.fetch(url);
+  if (!r.ok) throw new Error(`Download failed (${r.status})`);
+  const buf = Buffer.from(await r.arrayBuffer());
+  if (buf.length < 1_000_000) throw new Error('The download looks incomplete.');
+  fs.mkdirSync(path.dirname(ownYtdlp()), { recursive: true });
+  await writeAtomic(ownYtdlp(), buf);
+  fs.chmodSync(ownYtdlp(), 0o755);
+  return runText(ownYtdlp(), ['--version']);
+});
+ipcMain.handle('dl:update', async () => {
+  const y = ytdlpPath();
+  if (!y) throw new Error('yt-dlp is not installed.');
+  if (!y.own) throw new Error('This yt-dlp comes from your system: update it there (sudo pacman -Syu).');
+  await new Promise((res, rej) => execFile(y.path, ['-U'], { timeout: 120000 }, (err, so, se) => (err ? rej(new Error(String(se || err.message).slice(-400))) : res(so))));
+  return runText(y.path, ['--version']);
+});
+const jobs = new Map();
+ipcMain.handle('dl:start', async (e, id, url) => {
+  const y = ytdlpPath();
+  if (!y) throw new Error('yt-dlp is not installed.');
+  ensureDirs();
+  const args = [
+    '--newline', '--no-colors', '--no-simulate', '--progress', '--no-mtime', '--no-part',
+    '--progress-template', 'download:DPPROG %(progress._percent_str)s',
+    '--print', 'after_move:DPFILE %(filepath)s',
+    '-f', 'bv*+ba/b', '--merge-output-format', 'mp4', '--playlist-items', '1:20',
+    '--trim-filenames', '140',
+    '-o', path.join(inboxDir(), '%(extractor_key)s %(uploader_id,uploader,channel|post)s %(id)s.%(ext)s'),
+  ];
+  if (prefs.dlCookies) args.push('--cookies-from-browser', prefs.dlCookies);
+  args.push('--', url);
+  const sender = e.sender;
+  return new Promise((resolve, reject) => {
+    const p = spawn(y.path, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+    jobs.set(id, p);
+    const files = [], errs = [];
+    let item = 0;
+    const onLine = (line) => {
+      line = line.trim();
+      if (!line) return;
+      let m;
+      if ((m = /^DPFILE (.+)$/.exec(line))) { files.push(m[1]); item++; }
+      else if ((m = /DPPROG\s+([\d.]+)%/.exec(line))) { if (!sender.isDestroyed()) sender.send('dl:progress', id, { pct: Number(m[1]), item }); }
+      else if (/^ERROR:/.test(line)) errs.push(line.replace(/^ERROR:\s*/, ''));
+      else if (/^WARNING:/.test(line)) log('yt-dlp', line);
+    };
+    for (const st of [p.stdout, p.stderr]) { let buf = ''; st.on('data', (d) => { buf += d; const parts = buf.split(/\r?\n|\r/); buf = parts.pop(); parts.forEach(onLine); }); st.on('end', () => onLine(buf)); }
+    p.on('error', (err) => { jobs.delete(id); reject(err); });
+    p.on('close', (code, signal) => {
+      jobs.delete(id);
+      if (signal) return reject(new Error('Cancelled.'));
+      if (files.length) return resolve({ files, warnings: errs });
+      reject(new Error(errs.join('\n') || `yt-dlp stopped (code ${code}).`));
+    });
+  });
+});
+// plain web requests for the light route (X via fxtwitter, Bluesky's API): from here, so no CORS rules apply
+const NET_UA = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36 DirectorPrime';
+const httpsOnly = (u) => { const x = new URL(u); if (x.protocol !== 'https:' && x.protocol !== 'http:') throw new Error('Only web links can be downloaded.'); return x.href; };
+ipcMain.handle('net:text', async (_e, url) => {
+  const r = await net.fetch(httpsOnly(url), { headers: { 'User-Agent': NET_UA } });
+  return { status: r.status, text: await r.text() };
+});
+const netJobs = new Map();
+ipcMain.handle('net:download', async (e, id, url, name) => {
+  ensureDirs();
+  const ctl = new AbortController();
+  netJobs.set(id, ctl);
+  const target = uniqueFile(inboxDir(), safeFile(name));
+  try {
+    const r = await net.fetch(httpsOnly(url), { headers: { 'User-Agent': NET_UA }, signal: ctl.signal });
+    if (!r.ok) throw new Error(`The server answered ${r.status}`);
+    const total = Number(r.headers.get('content-length')) || 0;
+    // the server knows best what it sent (a Tenor "gif" link can be an MP4)
+    const ext = { 'video/mp4': '.mp4', 'video/webm': '.webm', 'image/gif': '.gif', 'image/jpeg': '.jpg', 'image/png': '.png', 'image/webp': '.webp' }[(r.headers.get('content-type') || '').split(';')[0].trim()];
+    const file = ext && path.extname(target).toLowerCase() !== ext ? uniqueFile(inboxDir(), path.basename(target, path.extname(target)) + ext) : target;
+    const out = fs.createWriteStream(file);
+    let loaded = 0;
+    const reader = r.body.getReader();
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        loaded += value.length;
+        if (!out.write(value)) await new Promise((res) => out.once('drain', res));
+        if (total && !e.sender.isDestroyed()) e.sender.send('dl:progress', id, { pct: (loaded / total) * 100, item: 0 });
+      }
+    } finally { await new Promise((res) => out.end(res)); }
+    return { path: file, size: loaded };
+  } catch (err) {
+    throw new Error(ctl.signal.aborted ? 'Cancelled.' : err.message);
+  } finally { netJobs.delete(id); }
+});
+ipcMain.handle('dl:cancel', (_e, id) => { const p = jobs.get(id); if (p) p.kill('SIGTERM'); netJobs.get(id)?.abort(); return !!p; });
+
 ipcMain.on('clipboard:clear-selection', (e) => { try { clipboard.clear('selection'); } catch { /* not on this platform */ } e.returnValue = true; });
 ipcMain.handle('log', (_e, msg) => log('app:', String(msg).slice(0, 2000)));
 

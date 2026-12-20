@@ -40,6 +40,9 @@ FOSS has had an ergonomics problem for decades: the code underneath is solid, bu
 | [Mediabunny](https://github.com/Vanilagy/mediabunny) — reading and writing MP4 / WebM, decoding video frames, encoding video and sound (bundled as `vendor/mediabunny.min.mjs`) | Vanilagy and contributors | MPL-2.0 (the file stays under MPL-2.0) | [GitHub Sponsors](https://github.com/sponsors/Vanilagy) |
 | [gifenc](https://github.com/mattdesl/gifenc) — GIF file writing (LZW) and palette quantisation | Matt DesLauriers | MIT | [GitHub Sponsors](https://github.com/sponsors/mattdesl) |
 | [omggif](https://github.com/deanm/omggif) — GIF decoding | Dean McNamee | MIT | — |
+| [yt-dlp](https://github.com/yt-dlp/yt-dlp) — downloading posts on the desktop (your system's copy, or the official build fetched on request; not bundled) | yt-dlp contributors | Unlicense | — |
+| [FxEmbed / fxtwitter](https://github.com/FxEmbed/FxEmbed) — the public API that finds the video, GIF or pictures of an X/Twitter post (a free third-party service) | FxEmbed contributors | MIT | [GitHub Sponsors](https://github.com/sponsors/dangeredwolf) |
+| [Bluesky / AT Protocol](https://atproto.com) — the open API used to find Bluesky posts and download the original uploads | Bluesky Social PBC and contributors | MIT / Apache-2.0 | — |
 | [Gifski](https://gif.ski) — optional extra GIF encoder on the desktop, used only if you installed it yourself (not bundled) | Kornel Lesiński | AGPL-3.0 | [gif.ski](https://gif.ski) |
 | [Electron](https://www.electronjs.org) and [electron-builder](https://www.electron.build) — the Linux desktop app | OpenJS Foundation and contributors; electron-builder contributors | MIT | [OpenJS Foundation](https://openjsf.org) |
 | [Capacitor](https://capacitorjs.com) — the Android app | Ionic and Capacitor contributors | MIT | [GitHub Sponsors](https://github.com/sponsors/ionic-team) |
@@ -96,6 +99,16 @@ Director Prime/            ← ~/Videos/Director Prime on the desktop; a folder 
 - **Exports** lists everything exported, with the source each file was made from.
 - **Projects** group sources and exports; pick one in the details panel.
 - Sync the main folder (Syncthing, Nextcloud…) between the PC and the phone and both share the same library: `library.json` is merged entry by entry, newest change wins.
+
+## Downloading posts (🔗 Link)
+
+Paste the link of a post and its video, GIF or pictures are downloaded into the Inbox, ready to caption. Press **🔗 Link** in the library, or just paste a link anywhere in the library. On Android, use **Share → Director Prime** in the X, Bluesky or any other app.
+
+- **Desktop:** uses [yt-dlp](https://github.com/yt-dlp/yt-dlp), so X/Twitter, Bluesky, Reddit, Tumblr, Instagram and many more sites work. Install it with `sudo pacman -S yt-dlp` (keep it updated with the system), or press *⇩ Get yt-dlp* in the link dialog to fetch the official build (it then has its own *⟳ Update* button). Some sites need `ffmpeg` to join picture and sound. *Sign in as* lets yt-dlp use your logins from a browser for posts that need you to be signed in. Posts yt-dlp can't fetch (X or Bluesky posts with pictures only) go the Android way below.
+- **Android:** Bluesky posts come from Bluesky's open API, as the original upload from the poster's server. X/Twitter posts come through the free [fxtwitter](https://github.com/FxEmbed/FxEmbed) API, a third-party service that can change or stop working. Direct links to media files work too. Other sites aren't supported on Android.
+- X "GIFs" are really short MP4 videos, so they arrive as videos; exporting them as GIFs is the default anyway.
+- Each file remembers the post it came from (shown in the details panel). Pasting a post you already downloaded warns you, and tells you whether that file is already used.
+- Private, deleted and age-restricted posts can't be downloaded without signing in. Credit the people whose clips you caption when you repost them.
 
 ## The editor
 

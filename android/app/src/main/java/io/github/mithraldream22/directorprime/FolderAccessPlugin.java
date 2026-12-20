@@ -35,8 +35,12 @@ import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.net.HttpURLConnection;
+import java.net.URL;
 import java.util.HashSet;
+import java.util.Iterator;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 @CapacitorPlugin(name = "FolderAccess")
 public class FolderAccessPlugin extends Plugin {
@@ -348,5 +352,147 @@ public class FolderAccessPlugin extends Plugin {
                 call.resolve(r);
             } catch (Exception e) { call.reject(String.valueOf(e.getMessage()), e); }
         });
+    }
+
+    // ------------------------------------------------------------------ sharing a link into the app ("Share → Director Prime")
+
+    private String pendingShare = null;
+
+    @Override
+    public void load() { readShare(getActivity().getIntent()); }
+
+    @Override
+    protected void handleOnNewIntent(Intent intent) {
+        super.handleOnNewIntent(intent);
+        if (readShare(intent)) {
+            JSObject o = new JSObject();
+            o.put("text", pendingShare);
+            notifyListeners("shared", o, true);
+        }
+    }
+
+    private boolean readShare(Intent i) {
+        if (i == null || !Intent.ACTION_SEND.equals(i.getAction())) return false;
+        String t = i.getStringExtra(Intent.EXTRA_TEXT);
+        if (t == null) return false;
+        pendingShare = t;
+        i.setAction(Intent.ACTION_MAIN); // handle it once
+        return true;
+    }
+
+    @PluginMethod
+    public void takeShared(PluginCall call) {
+        JSObject r = new JSObject();
+        r.put("text", pendingShare);
+        pendingShare = null;
+        call.resolve(r);
+    }
+
+    // ------------------------------------------------------------------ web requests without the browser's CORS rules
+
+    private static final String UA = "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Mobile Safari/537.36 DirectorPrime";
+
+    private HttpURLConnection open(String url, JSObject headers) throws Exception {
+        HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
+        c.setInstanceFollowRedirects(true);
+        c.setConnectTimeout(20000);
+        c.setReadTimeout(60000);
+        c.setRequestProperty("User-Agent", UA);
+        if (headers != null) for (Iterator<String> it = headers.keys(); it.hasNext(); ) { String k = it.next(); c.setRequestProperty(k, headers.getString(k)); }
+        // follow redirects across http/https too
+        for (int hop = 0; hop < 5; hop++) {
+            int code = c.getResponseCode();
+            if (code < 300 || code >= 400) return c;
+            String loc = c.getHeaderField("Location");
+            c.disconnect();
+            if (loc == null) break;
+            c = (HttpURLConnection) new URL(new URL(url), loc).openConnection();
+            c.setRequestProperty("User-Agent", UA);
+            c.setConnectTimeout(20000);
+            c.setReadTimeout(60000);
+        }
+        return c;
+    }
+
+    /** GET a text resource (JSON APIs). Returns {status, text}. */
+    @PluginMethod
+    public void getText(PluginCall call) {
+        String url = call.getString("url");
+        JSObject headers = call.getObject("headers", null);
+        getBridge().execute(() -> {
+            HttpURLConnection c = null;
+            try {
+                c = open(url, headers);
+                int code = c.getResponseCode();
+                InputStream in = code >= 400 ? c.getErrorStream() : c.getInputStream();
+                ByteArrayOutputStream bo = new ByteArrayOutputStream();
+                if (in != null) { byte[] b = new byte[65536]; int n; while ((n = in.read(b)) > 0) bo.write(b, 0, n); in.close(); }
+                JSObject r = new JSObject();
+                r.put("status", code);
+                r.put("text", bo.toString("UTF-8"));
+                call.resolve(r);
+            } catch (Exception e) { call.reject(String.valueOf(e.getMessage()), e); }
+            finally { if (c != null) c.disconnect(); }
+        });
+    }
+
+    private final ConcurrentHashMap<String, Boolean> cancelled = new ConcurrentHashMap<>();
+
+    /** Downloads a file into the app's cache, reporting "dlprogress" {id, loaded, total}. Returns {path, size, mime}. */
+    @PluginMethod
+    public void download(PluginCall call) {
+        String url = call.getString("url"), id = call.getString("id", "dl");
+        String name = call.getString("name", "download").replaceAll("[^A-Za-z0-9._ -]", "_");
+        JSObject headers = call.getObject("headers", null);
+        cancelled.remove(id);
+        getBridge().execute(() -> {
+            HttpURLConnection c = null;
+            File dir = new File(getContext().getCacheDir(), "dl");
+            dir.mkdirs();
+            File target = new File(dir, System.currentTimeMillis() + "-" + name);
+            try {
+                c = open(url, headers);
+                int code = c.getResponseCode();
+                if (code >= 400) { call.reject("The server answered " + code); return; }
+                long total = c.getContentLengthLong(), loaded = 0, lastSent = 0;
+                try (InputStream in = c.getInputStream(); OutputStream out = new java.io.FileOutputStream(target)) {
+                    byte[] b = new byte[262144];
+                    int n;
+                    while ((n = in.read(b)) > 0) {
+                        if (Boolean.TRUE.equals(cancelled.get(id))) throw new Exception("Cancelled.");
+                        out.write(b, 0, n);
+                        loaded += n;
+                        if (loaded - lastSent > 262144) {
+                            lastSent = loaded;
+                            JSObject p = new JSObject();
+                            p.put("id", id); p.put("loaded", loaded); p.put("total", total);
+                            notifyListeners("dlprogress", p);
+                        }
+                    }
+                }
+                JSObject r = new JSObject();
+                r.put("path", target.getAbsolutePath());
+                r.put("size", target.length());
+                r.put("mime", c.getContentType());
+                call.resolve(r);
+            } catch (Exception e) {
+                target.delete();
+                call.reject(String.valueOf(e.getMessage()), e);
+            } finally { if (c != null) c.disconnect(); cancelled.remove(id); }
+        });
+    }
+
+    @PluginMethod
+    public void cancelDownload(PluginCall call) {
+        cancelled.put(call.getString("id", "dl"), true);
+        call.resolve();
+    }
+
+    /** Deletes a file in the app's own storage (after it was copied where it belongs). */
+    @PluginMethod
+    public void deleteLocal(PluginCall call) {
+        String path = call.getString("path", "");
+        if (path.startsWith(getContext().getCacheDir().getAbsolutePath())) new File(path).delete();
+        call.resolve();
     }
 }

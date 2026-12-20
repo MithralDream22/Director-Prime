@@ -6,6 +6,8 @@ import { lib, thumbUrl, forgetThumb, KIND_LABEL, PROJECT_COLORS } from './librar
 import { events, state, setSettings } from './state.js';
 import { isNative, pickFiles, shareFile } from './platform.js';
 import { fmtTime } from './timeline.js';
+import { linkDialog } from './linkdialog.js';
+import { canDownload, firstUrl } from './downloader.js';
 
 const D = window.desktop || null;
 const fmtSize = (n) => (n > 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB');
@@ -102,6 +104,7 @@ export function libraryView({ open }) {
     const size = h('input', { type: 'range', min: 110, max: 320, step: 10, value: state.settings.thumbSize, title: 'Thumbnail size' });
     size.addEventListener('input', () => { setSettings({ thumbSize: +size.value }); grid.style.setProperty('--tile', size.value + 'px'); });
     bar.replaceChildren(search, sortSel, h('span.size-range', size), h('span.spacer'),
+      canDownload() ? h('button.btn', { title: 'Download the video, GIF or pictures of a post (X, Bluesky…) into the Inbox. You can also paste a link anywhere here.', on: { click: () => linkDialog('', { onDone: showItems }) } }, '🔗 Link') : null,
       h('button.btn.primary', { title: 'Copy files into the Inbox (or drop them onto this window)', on: { click: importFiles } }, '⇩ Import'));
     grid.style.setProperty('--tile', state.settings.thumbSize + 'px');
   }
@@ -195,6 +198,7 @@ export function libraryView({ open }) {
           h('button.btn.small', { title: used ? 'Make it available again' : 'Mark it as used without exporting', on: { click: () => { lib.setUsed(it.id, !used); } } }, used ? 'Mark unused' : 'Mark used')),
         used && meta?.usedAt ? h('div.small.muted', 'Since ' + fmtDate(meta.usedAt) + (meta.exports ? ` · exported ${meta.exports}×` : '')) : null,
         h('div.small.muted', 'A source is marked used when you export from it. It\'s recognised by its content, so copies and renamed files count too.')));
+      if (meta?.link) rows.push(h('div.section', h('div.label', 'Downloaded from'), h('a.small.link-url', { href: meta.link, target: '_blank', rel: 'noopener' }, meta.link)));
       rows.push(projectPicker(lib.projectOf(it.id), (pid) => lib.setProject(it.id, pid)));
       if (exps.length) {
         const list = h('div.exp-list');
@@ -254,9 +258,13 @@ export function libraryView({ open }) {
     if (n) set({ section: 'sources', status: 'unused' });
   });
   const onPaste = async (e) => {
-    if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+    if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || document.querySelector('.modal-back')) return;
     const files = [...(e.clipboardData?.files || [])];
-    if (!files.length) return;
+    if (!files.length) {
+      const url = firstUrl(e.clipboardData?.getData('text'));
+      if (url && canDownload()) { e.preventDefault(); linkDialog(url, { onDone: showItems }); }
+      return;
+    }
     const n = await lib.importBlobs(files.map((f, i) => ({ name: f.name && f.name !== 'image.png' ? f.name : `pasted-${Date.now()}-${i}.${(f.type.split('/')[1] || 'png').replace('jpeg', 'jpg')}`, blob: f })));
     if (n) toast(`${n} pasted file${n > 1 ? 's' : ''} added`);
   };
@@ -272,10 +280,19 @@ export function libraryView({ open }) {
   };
   addEventListener('keydown', onKey);
 
+  /** After a download: show the new files. */
+  function showItems(items) {
+    if (!items?.length) return;
+    const allUsed = items.every((it) => usedOf(it));
+    Object.assign(V, { section: 'sources', status: allUsed ? 'all' : 'unused', kind: 'all', project: 'any', folder: null, q: '' });
+    search.value = ''; keep(); drawAll(); select(items[0].id);
+    grid.querySelector(`[data-id="${CSS.escape(items[0].id)}"]`)?.scrollIntoView({ block: 'nearest' });
+  }
+  const offShow = events.on('show-items', showItems);
   function set(patch) { Object.assign(V, patch); if ('section' in patch) V.sel = null; keep(); drawAll(); }
   function drawAll() { drawSide(); drawBar(); drawGrid(); drawInfo(); }
   const off = events.on('library', () => { drawSide(); drawGrid(); drawInfo(); });
   drawAll();
-  return { el: root, destroy() { off(); removeEventListener('paste', onPaste); removeEventListener('keydown', onKey); compact.removeEventListener?.('change', setCompact); } };
+  return { el: root, destroy() { off(); offShow(); removeEventListener('paste', onPaste); removeEventListener('keydown', onKey); compact.removeEventListener?.('change', setCompact); } };
 }
 void modal; void fmtTime; void PROJECT_COLORS;

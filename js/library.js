@@ -62,11 +62,11 @@ const idbAll = (store) => idb(store, 'readonly', (s) => s.getAll());
 
 // ------------------------------------------------------------------ metadata
 
-function emptyMeta() { return { format: 'director-prime-library', version: 1, items: {}, exports: {}, projects: [] }; }
+function emptyMeta() { return { format: 'director-prime-library', version: 1, items: {}, exports: {}, projects: [], links: {} }; }
 function normMeta(m) {
   const e = emptyMeta();
   if (!m || m.format !== e.format) return e;
-  m.items ||= {}; m.exports ||= {}; m.projects ||= [];
+  m.items ||= {}; m.exports ||= {}; m.projects ||= []; m.links ||= {};
   return m;
 }
 /** Two copies of library.json (this device and the folder, maybe written by another device): newest entry wins. */
@@ -78,6 +78,8 @@ function mergeMeta(mine, theirs) {
   const byId = new Map(out.projects.map((p) => [p.id, p]));
   for (const p of theirs.projects) { const o = byId.get(p.id); if (!o || (p.t || 0) > (o.t || 0)) byId.set(p.id, p); }
   out.projects = [...byId.values()];
+  out.links ||= {};
+  for (const [k, v] of Object.entries(theirs.links || {})) if (!out.links[k] || (v.t || 0) > (out.links[k].t || 0)) out.links[k] = v;
   return out;
 }
 

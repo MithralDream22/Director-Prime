@@ -7,6 +7,9 @@ import { lib } from './library.js';
 import { libraryView } from './libview.js';
 import { editorView } from './editor.js';
 import { isNative, plugin } from './platform.js';
+import { linkDialog } from './linkdialog.js';
+import { firstUrl } from './downloader.js';
+import { events } from './state.js';
 
 const D = window.desktop || null;
 const root = document.getElementById('app');
@@ -132,9 +135,23 @@ if (D) {
 window.addEventListener('error', (e) => D?.log?.(e.message + ' ' + (e.filename || '') + ':' + (e.lineno || '')));
 window.addEventListener('unhandledrejection', (e) => { console.error(e.reason); D?.log?.('unhandled: ' + (e.reason?.stack || e.reason)); });
 
+// "Share → Director Prime" (Android): download the shared post into the Inbox
+async function sharedLink(text) {
+  const url = firstUrl(text);
+  if (!url) { if (text) toast('No link in what was shared'); return; }
+  if (view !== 'library') await go('library');
+  linkDialog(url, { autoStart: true, onDone: (items) => events.emit('show-items', items) });
+}
+
 (async () => {
   go('library');
   await lib.load();
+  if (isNative) {
+    const FA = plugin('FolderAccess');
+    FA?.addListener('shared', () => FA.takeShared().then((r) => r?.text && sharedLink(r.text)));
+    const r = await FA?.takeShared().catch(() => null);
+    if (r?.text) return sharedLink(r.text);
+  }
   const last = lsGet('dprime.last', null);
   if (last?.view === 'editor') { const it = lib.sources.find((s) => s.id === last.id); if (it) go('editor', it); }
 })().catch((e) => { console.error(e); toast('Something went wrong: ' + e.message, 6000); });
