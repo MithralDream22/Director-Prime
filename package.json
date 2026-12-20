@@ -1,0 +1,82 @@
+{
+  "name": "director-prime",
+  "productName": "Director Prime",
+  "version": "0.1.0",
+  "description": "Free, open-source clip captioner: crop and trim videos, GIFs and images, add caption bands, free text, speech bubbles and timed subtitles, export GIFs and videos \u2014 with a library that remembers which clips you already used.",
+  "homepage": "https://github.com/MithralDream22/Director-Prime",
+  "author": {
+    "name": "MithralDream22",
+    "email": "MithralDream22@users.noreply.github.com"
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/MithralDream22/Director-Prime.git"
+  },
+  "desktopName": "director-prime.desktop",
+  "main": "desktop/main.js",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder --linux AppImage",
+    "build:web": "node scripts/build-web.mjs",
+    "android:sync": "node scripts/build-web.mjs && npx cap sync android",
+    "android:apk": "npm run android:sync && cd android && ./gradlew assembleRelease"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^8.7.1",
+    "electron": "^45.7.0",
+    "electron-builder": "^26.0.0"
+  },
+  "build": {
+    "appId": "io.github.mithraldream22.DirectorPrime",
+    "productName": "Director Prime",
+    "artifactName": "Director-Prime-${version}-${arch}.${ext}",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "desktop/**",
+      "index.html",
+      "css/**",
+      "js/**",
+      "vendor/**",
+      "fonts/**",
+      "icons/**",
+      "LICENSE",
+      "LICENSES/**",
+      "README.md",
+      "!**/*.map",
+      "!www/**",
+      "!android/**",
+      "!scripts/**",
+      "!tests/**",
+      "!node_modules/@capacitor/**"
+    ],
+    "linux": {
+      "target": [
+        "AppImage"
+      ],
+      "category": "AudioVideo",
+      "icon": "icons/icon-512.png",
+      "synopsis": "Caption clips: GIFs, videos and images",
+      "executableName": "director-prime",
+      "desktop": {
+        "entry": {
+          "Name": "Director Prime",
+          "Comment": "Crop, trim and caption videos, GIFs and images; export GIFs and videos",
+          "Keywords": "gif;caption;subtitle;meme;video;crop;trim;",
+          "StartupWMClass": "director-prime"
+        }
+      },
+      "syncDesktopName": true
+    }
+  },
+  "dependencies": {
+    "@capacitor/android": "^8.7.1",
+    "@capacitor/app": "^8.1.2",
+    "@capacitor/core": "^8.7.1",
+    "@capacitor/filesystem": "^8.1.6",
+    "@capacitor/share": "^8.0.3"
+  }
+}

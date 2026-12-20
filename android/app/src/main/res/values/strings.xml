@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Director Prime</string>
+    <string name="title_activity_main">Director Prime</string>
+    <string name="package_name">io.github.mithraldream22.directorprime</string>
+    <string name="custom_url_scheme">io.github.mithraldream22.directorprime</string>
+</resources>

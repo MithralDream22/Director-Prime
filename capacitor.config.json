@@ -1,0 +1,9 @@
+{
+  "appId": "io.github.mithraldream22.directorprime",
+  "appName": "Director Prime",
+  "webDir": "www",
+  "android": {
+    "backgroundColor": "#13152C",
+    "allowMixedContent": false
+  }
+}
