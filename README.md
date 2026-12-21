@@ -38,7 +38,8 @@ FOSS has had an ergonomics problem for decades: the code underneath is solid, bu
 | [AI Atelier](https://github.com/MithralDream22/ai-atelier) — the library / project view: status filters, projects, folders, the details panel | MithralDream22 | MIT | — |
 | [TrueScribe](https://github.com/MithralDream22/TrueScribe) — the themes (gradients and star backdrop) | MithralDream22 | MIT | — |
 | [Mediabunny](https://github.com/Vanilagy/mediabunny) — reading and writing MP4 / WebM, decoding video frames, encoding video and sound (bundled as `vendor/mediabunny.min.mjs`) | Vanilagy and contributors | MPL-2.0 (the file stays under MPL-2.0) | [GitHub Sponsors](https://github.com/sponsors/Vanilagy) |
-| [gifenc](https://github.com/mattdesl/gifenc) — GIF file writing (LZW) and palette quantisation | Matt DesLauriers | MIT | [GitHub Sponsors](https://github.com/sponsors/mattdesl) |
+| [gifenc](https://github.com/mattdesl/gifenc) — palette quantisation for GIFs | Matt DesLauriers | MIT | [GitHub Sponsors](https://github.com/sponsors/mattdesl) |
+| [Gifsicle](https://www.lcdf.org/gifsicle/) lossy mode — the idea behind lossy GIF compression (letting LZW take near colours); the code here is written from scratch | Eddie Kohler; lossy mode by Kornel Lesiński | GPL-2.0 (idea only, no code used) | — |
 | [omggif](https://github.com/deanm/omggif) — GIF decoding | Dean McNamee | MIT | — |
 | [yt-dlp](https://github.com/yt-dlp/yt-dlp) — downloading posts on the desktop (your system's copy, or the official build fetched on request; not bundled) | yt-dlp contributors | Unlicense | — |
 | [FxEmbed / fxtwitter](https://github.com/FxEmbed/FxEmbed) — the public API that finds the video, GIF or pictures of an X/Twitter post (a free third-party service) | FxEmbed contributors | MIT | — |
@@ -115,12 +116,14 @@ Paste the link of a post and its video, GIF or pictures are downloaded into the 
 **Crop · Caption · Subtitles** along the top; the timeline under the picture for videos and GIFs. Every edit is saved as a draft, so you can leave and come back.
 
 - **Crop:** aspect presets (Free, Original, 1:1, 4:5, 9:16, 16:9, 4:3, 3:2), drag the frame or its handles (Alt ignores the ratio), turn 90°, mirror.
-- **Trim:** drag the handles on the timeline, or **I** / **O** at the playhead. **Space** plays the trimmed part on a loop; **GIF fps** plays the preview at the GIF's frame rate.
+- **Trim:** drag the handles on the timeline, or **I** / **O** at the playhead. **Space** plays the trimmed part on a loop.
+- **Speed and frame rate** sit under the picture, next to the play button. **Speed** (10–1000 %) makes the export faster or slower, and the preview plays at it too; captions and subtitles stay on the same pictures. **FPS** is the frame rate of exported GIFs (a GIF source can keep its **own timing**). **◷ Preview fps** plays the preview at that frame rate, to see how smooth it will be.
 - **Caption bands:** Clean caption, Top title, Bottom band, Polaroid, Even frame, Side panel, Left note — or set each side yourself. Sizes follow the picture's shorter side, so a caption looks the same at any GIF width. Colours can be picked from swatches taken from the picture. A caption **in a band** is centred in it and shrinks to fit; drag it out to place it freely.
+- **Type in the box, on the picture** (like GIMP's text tool): a new caption opens ready to type; click a selected caption again (or double-click it, or press Enter) to type in it, with the caret where you clicked. Esc or a click outside finishes.
 - **Text anywhere:** drag to move, side handles to set the wrap width, the corner to resize, the round knob to turn (Shift: 15° steps). Styles: Meme, Clean caption, Bold title, Elegant serif, Label, Subtitle, Comic, Shout; font, size, colour, outline, shadow, background box, alignment (incl. justify), line and letter spacing.
-- **Per-word formatting:** select words and press **B I U S** or the colour button (Ctrl B / I / U). It is stored as light markup: `**bold**`, `*italic*`, `__underline__`, `~~strike~~`, `{#ff3366|colour}`.
+- **Per-word formatting:** while typing, select words and press **B I U S** or **A** (colour) on the bar above the caption (Ctrl B / I / U). With nothing selected, B and I change the whole caption. It is stored as light markup: `**bold**`, `*italic*`, `__underline__`, `~~strike~~`, `{#ff3366|colour}`.
 - **Speech bubbles** (oval, rounded, thought cloud, shout, whisper, caption box) with a tail whose tip you drag, from Comix Assembly.
-- **Timing:** any text can show for the whole clip or from–to (bars on the timeline: drag to move, edges to stretch, double-click for the whole clip).
+- **Timing:** new text shows for the **whole clip**. It can also show from–to: drag its bar on the timeline (edges to stretch). Clicking a bar only selects it, and stretching it back over the whole clip (or double-clicking it) makes it whole-clip again.
 - **Subtitles:** press **S** at the playhead, type the line, **Enter** for the next one. Import `.srt` / `.vtt`, save `.srt`, one style for all, drag them on the picture to move them.
 
 ## Export
@@ -131,10 +134,12 @@ Paste the link of a post and its video, GIF or pictures are downloaded into the 
 | GIF | **GIF** (keeps its own timing, or a new frame rate), MP4, WebM |
 | Image | PNG, JPEG, WebP |
 
-- **GIF presets** from Clip Captioner: Chat GIF (480 px, 12 fps), Small (320 px, 10 fps), Smooth (480 px, 20 fps), Original size (15 fps). Width and frame rate can be set freely; pictures are never enlarged.
+- **Size presets** from Clip Captioner: Small (320 px), Chat (480 px), Large (640 px), Original size. The width can be set freely; pictures are never enlarged. The frame rate is separate (under the picture, or here) and the last one you picked is used for new clips.
+- **Estimated size:** the dialog shows about how big the file will be, and updates as you change the options. For GIFs, a few short stretches of the clip go through the real encoder, so the estimate is usually within a few percent. For videos it comes from the encoder's bitrate for that size and quality; images are measured exactly.
+- **Lossy compression** (GIF): lets the encoder swap a pixel for a near colour where that continues a run it already knows, and treats nearly unchanged pixels as unchanged. Files get a quarter to half smaller; at high strength a little grain shows. Once switched on, it stays on for every GIF you export until you switch it off. With Gifski it is passed on as Gifski's own lossy setting.
 - **Colours:** Smooth dither (one palette, error diffusion — the default), Palette per frame, Pattern dither (Bayer), No dither; up to 255 colours. Pixels that didn't change between frames are stored as transparent, which keeps captioned GIFs small. Loop forever, once, or n times.
 - **Gifski** (desktop, if installed): slower, best-looking GIFs.
-- **Video:** H.264 MP4 or VP9 WebM where the device can encode it, with the sound kept (Opus) or dropped, and an optional `.srt` file next to it.
+- **Video:** H.264 MP4 or VP9 WebM where the device can encode it, with the sound kept or dropped, and an optional `.srt` file next to it. At a speed other than 100 % videos are saved without sound.
 - **Name:** `{name}` is the source's name, `{date}` and `{time}` are now; an existing file is never overwritten.
 - The result card shows the file, its size and frame count. The source is marked as used.
 
@@ -148,6 +153,8 @@ Paste the link of a post and its video, GIF or pictures are downloaded into the 
 | C | Crop mode |
 | T / B | Add text / speech bubble |
 | S | Subtitle at the playhead |
+| Enter (or click the selected caption) | Type in it |
+| Esc | Finish typing |
 | Ctrl B / I / U | Bold / italic / underline selected words |
 | Del | Delete the selected text |
 | Ctrl D | Duplicate |

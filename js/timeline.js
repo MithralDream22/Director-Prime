@@ -3,7 +3,8 @@
 // The axis is the whole source; captions and subtitles are timed in output time (0 = trim start).
 
 import { h, clamp } from './util.js';
-import { clipLength } from './doc.js';
+import { clipLength, FPS_CHOICES } from './doc.js';
+import { setSettings } from './state.js';
 import { plainText } from './text.js';
 import { stamp } from './subs.js';
 
@@ -13,14 +14,33 @@ export function timeline(E) {
   const el = h('div.timeline');
   const playBtn = h('button.icon-btn.play', { title: 'Play the trimmed part on a loop (Space)', on: { click: () => E.togglePlay() } }, '▶');
   const timeLbl = h('span.tl-time', '0:00.00');
-  const lenLbl = h('span.small.muted');
-  const gifFps = h('button.chip', { title: 'Play the preview at the GIF\'s frame rate, to see how smooth it will be', on: { click: () => { E.gifFpsPreview = !E.gifFpsPreview; gifFps.classList.toggle('on', E.gifFpsPreview); } } }, 'GIF fps');
+  const lenLbl = h('span.small.muted.tl-len');
+  // speed and frame rate of the export, right here (the size is chosen when exporting)
+  const speedInp = h('input.input.num.tl-speed', { type: 'number', min: 10, max: 1000, step: 5, title: 'Speed of the exported clip, in percent (the preview plays at it too). 200 = twice as fast, 50 = half speed.' });
+  speedInp.addEventListener('change', () => { const v = clamp(Math.round(Number(speedInp.value) || 100), 10, 1000); speedInp.value = v; E.setSpeed(v / 100); });
+  const fpsSel = h('select.input.tl-fps', { title: 'Frames per second of exported GIFs. Fewer frames make smaller files.' });
+  fpsSel.addEventListener('change', () => {
+    const G = E.doc.out.gif;
+    if (fpsSel.value === 'src') G.keepTiming = true;
+    else { G.keepTiming = false; G.fps = Number(fpsSel.value); setSettings({ lastGifFps: G.fps }); }
+    E.changed(); syncRate();
+  });
+  function syncRate() {
+    const G = E.doc.out.gif, kept = E.doc.src.kind === 'gif' && G.keepTiming;
+    const opts = [...new Set([...FPS_CHOICES, G.fps || 12])].sort((a, b) => a - b).map((v) => [String(v), v + ' fps']);
+    if (E.doc.src.kind === 'gif') opts.unshift(['src', 'Own timing']);
+    fpsSel.replaceChildren(...opts.map(([v, l]) => h('option', { value: v }, l)));
+    fpsSel.value = kept ? 'src' : String(G.fps || 12);
+    if (document.activeElement !== speedInp) speedInp.value = Math.round((E.doc.speed || 1) * 100);
+  }
+  const gifFps = h('button.chip', { title: 'Play the preview at the export\'s frame rate, to see how smooth it will be', on: { click: () => { E.gifFpsPreview = !E.gifFpsPreview; gifFps.classList.toggle('on', E.gifFpsPreview); } } }, '◷', h('span.tl-wide', ' Preview fps'));
+  const rateBox = h('div.tl-rate', h('label.tl-field', h('span.small.muted.tl-wide', 'Speed'), speedInp, h('span.small.muted', '%')), h('label.tl-field', h('span.small.muted.tl-wide', 'FPS'), fpsSel), gifFps);
   const inBtn = h('button.btn.small', { title: 'Start at the playhead (I)', on: { click: () => E.setTrimAt('a') } }, '[ In');
   const outBtn = h('button.btn.small', { title: 'End at the playhead (O)', on: { click: () => E.setTrimAt('b') } }, 'Out ]');
   const resetBtn = h('button.btn.small', { title: 'Use the whole clip', on: { click: () => { E.doc.trim = { a: 0, b: E.doc.src.duration }; E.changed(); } } }, '↔ Whole');
   const tracksBtn = h('button.chip', { title: 'Show or hide the text and subtitle tracks', on: { click: () => { el.classList.toggle('no-tracks'); tracksBtn.classList.toggle('on', !el.classList.contains('no-tracks')); } } }, '☰ Tracks');
   if (innerHeight < 560) el.classList.add('no-tracks'); else tracksBtn.classList.add('on');
-  const transport = h('div.tl-transport', playBtn, timeLbl, lenLbl, h('div.spacer'), tracksBtn, gifFps, inBtn, outBtn, resetBtn);
+  const transport = h('div.tl-transport', playBtn, timeLbl, lenLbl, h('div.spacer'), rateBox, tracksBtn, inBtn, outBtn, resetBtn);
 
   const ruler = h('div.tl-ruler');
   const trimZone = h('div.tl-trim');
@@ -75,14 +95,23 @@ export function timeline(E) {
       const L = clipLength(E.doc), t0 = tOf(e.clientX);
       const a0 = obj.a ?? 0, b0 = obj.b ?? L;
       const part = e.target.classList.contains('l') ? 'l' : e.target.classList.contains('r') ? 'r' : 'm';
+      const x0 = e.clientX;
+      let moved = false;
       drag(e, (ev) => {
+        if (!moved && Math.abs(ev.clientX - x0) < 4) return; // a click only selects: it never times a whole-clip caption
+        moved = true;
         const d = tOf(ev.clientX) - t0;
         if (part === 'm') { const len = b0 - a0, na = clamp(a0 + d, 0, Math.max(0, L - len)); obj.a = na; obj.b = na + len; }
         else if (part === 'l') { obj.a = clamp(a0 + d, 0, b0 - 0.05); obj.b = b0; }
         else { obj.b = clamp(b0 + d, a0 + 0.05, L); obj.a = a0; }
         E.seek(part === 'r' ? obj.b - 0.01 : obj.a);
         E.changed(false); place();
-      }, () => { E.changed(); E.refreshSide(); });
+      }, () => {
+        if (!moved) return;
+        // stretched back over the whole clip: whole-clip again
+        if (kind !== 'sub' && obj.a <= 0.02 && obj.b >= L - 0.02) { obj.a = null; obj.b = null; }
+        E.changed(); E.refreshSide();
+      });
     });
     b.addEventListener('dblclick', () => { if (kind !== 'sub') { obj.a = null; obj.b = null; E.changed(); E.refreshSide(); } });
     b._obj = obj;
@@ -107,7 +136,9 @@ export function timeline(E) {
       const o = b._obj, a = T.a + clamp(o.a ?? 0, 0, L), e = T.a + clamp(o.b ?? L, 0, L);
       b.style.left = xOf(a) + 'px'; b.style.width = Math.max(6, xOf(e) - xOf(a)) + 'px';
     });
-    lenLbl.textContent = `· ${fmtTime(L)} of ${fmtTime(dur())}`;
+    const sp = E.doc.speed || 1;
+    lenLbl.textContent = `· ${fmtTime(L)} of ${fmtTime(dur())}` + (Math.abs(sp - 1) > 1e-3 ? ` → plays ${fmtTime(L / sp)}` : '');
+    syncRate();
     tick();
   }
   function tick() {

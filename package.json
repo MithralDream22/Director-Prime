@@ -1,7 +1,7 @@
 {
   "name": "director-prime",
   "productName": "Director Prime",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Free, open-source clip captioner: crop and trim videos, GIFs and images, add caption bands, free text, speech bubbles and timed subtitles, export GIFs and videos \u2014 with a library that remembers which clips you already used.",
   "homepage": "https://github.com/MithralDream22/Director-Prime",
   "author": {

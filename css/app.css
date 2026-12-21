@@ -267,7 +267,11 @@ textarea.layer-text { font-size: 15px; min-height: 52px; resize: none; }
 
 /* ---------------------------------------------------------------- timeline */
 .timeline { flex: none; background: var(--sheet-a); border-top: 1px solid var(--line); padding: 6px 10px 8px; display: flex; flex-direction: column; gap: 6px; backdrop-filter: blur(12px); user-select: none; }
-.tl-transport { display: flex; align-items: center; gap: 8px; }
+.tl-transport { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; row-gap: 4px; }
+.tl-rate { display: flex; align-items: center; gap: 6px; padding: 2px 6px; border-radius: 9px; background: color-mix(in srgb, var(--field) 70%, transparent); }
+.tl-field { display: inline-flex; align-items: center; gap: 4px; }
+.tl-rate .input { width: auto; min-height: 26px; padding: 1px 6px; font-size: 12.5px; }
+.tl-speed { width: 62px !important; }
 .tl-time { font: 13px var(--mono); min-width: 64px; }
 .tl-lanes { position: relative; display: flex; flex-direction: column; gap: 4px; touch-action: none; max-height: 34vh; overflow-y: auto; scrollbar-width: thin; }
 .tl-ruler { position: relative; height: 30px; border-radius: 6px; background: var(--field); cursor: pointer; }
@@ -287,8 +291,17 @@ textarea.layer-text { font-size: 15px; min-height: 52px; resize: none; }
 .tl-playhead { position: absolute; top: -2px; bottom: -2px; width: 2px; margin-left: -1px; background: #fff; box-shadow: 0 0 4px rgba(0,0,0,.6); z-index: 3; cursor: ew-resize; }
 .tl-playhead::before { content: ''; position: absolute; top: -4px; left: -5px; border: 6px solid transparent; border-top-color: #fff; }
 
+/* ---------------------------------------------------------------- typing inside a text box (GIMP-style) */
+.inline-edit { position: absolute; z-index: 7; transform-origin: 50% 50%; outline: 1.5px dashed var(--accent); outline-offset: 0; white-space: pre-wrap; overflow-wrap: anywhere; cursor: text; caret-color: var(--accent); background: transparent; paint-order: stroke fill; -webkit-user-select: text; user-select: text; touch-action: manipulation; }
+.inline-edit:focus { outline-style: solid; }
+.inline-edit::selection, .inline-edit *::selection { background: color-mix(in srgb, var(--accent) 45%, transparent); }
+.edit-hint { display: flex; gap: 8px; align-items: center; }
+.float-bar .fb.color-words { position: relative; overflow: hidden; color: #ff3366; font-weight: 800; }
+.float-bar .fb.color-words input { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
+
 /* ---------------------------------------------------------------- export */
 .export-body .section { gap: 8px; }
+.export-body .estimate { font-weight: 700; color: var(--text); }
 .result-media { max-width: 100%; max-height: 52vh; align-self: center; border-radius: 8px; box-shadow: var(--shadow); background: repeating-conic-gradient(#ccc 0 25%, #fff 0 50%) 0 0 / 16px 16px; }
 
 /* ---------------------------------------------------------------- small screens & touch */
@@ -297,6 +310,8 @@ textarea.layer-text { font-size: 15px; min-height: 52px; resize: none; }
   .topbar .logo { font-size: 0; }
   .crumbs button { max-width: 150px; }
   .mode-tabs button { padding: 4px 11px; }
+  .tl-wide, .tl-len { display: none; }
+  .tl-transport { gap: 5px; }
 }
 @media (max-height: 560px) {
   .toolcol { gap: 2px; padding: 4px 0; overflow-y: auto; }

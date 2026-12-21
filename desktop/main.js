@@ -205,7 +205,7 @@ function gifskiPath() {
   return null;
 }
 ipcMain.handle('gifski:available', () => !!gifskiPath());
-ipcMain.handle('gifski:encode', async (_e, { frames, fps, quality, loop, width }) => {
+ipcMain.handle('gifski:encode', async (_e, { frames, fps, quality, lossy, loop, width }) => {
   const bin = gifskiPath();
   if (!bin) throw new Error('gifski was not found. Install it (sudo pacman -S gifski) or use the built-in encoder.');
   const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'director-prime-'));
@@ -214,8 +214,12 @@ ipcMain.handle('gifski:encode', async (_e, { frames, fps, quality, loop, width }
     for (let i = 0; i < frames.length; i++) { const f = path.join(dir, `f${String(i).padStart(5, '0')}.png`); await fs.promises.writeFile(f, Buffer.from(frames[i])); files.push(f); }
     const out = path.join(dir, 'out.gif');
     // gifski: --repeat 0 = forever, -1 = once, n = n repeats
-    const args = ['--quiet', '--fps', String(Math.max(1, Math.min(50, fps))), '--quality', String(quality || 90), '--repeat', String(loop ?? 0), '--width', String(width), '-o', out, ...files];
-    await new Promise((res, rej) => execFile(bin, args, { maxBuffer: 1 << 24 }, (err, _so, se) => (err ? rej(new Error('gifski failed: ' + (se || err.message))) : res())));
+    const base = ['--quiet', '--fps', String(Math.max(1, Math.min(50, fps))), '--quality', String(quality || 90), '--repeat', String(loop ?? 0), '--width', String(width), '-o', out];
+    // lossy (0–100 in Director Prime) → gifski's --lossy-quality (100 = none); older gifski versions don't know it
+    const lossyArgs = lossy > 0 ? ['--lossy-quality', String(Math.max(1, Math.round(100 - lossy * 0.8)))] : [];
+    const run = (args) => new Promise((res, rej) => execFile(bin, args, { maxBuffer: 1 << 24 }, (err, _so, se) => (err ? rej(new Error('gifski failed: ' + (se || err.message))) : res())));
+    try { await run([...base, ...lossyArgs, ...files]); }
+    catch (e) { if (!lossyArgs.length || !/lossy/i.test(e.message)) throw e; await run([...base, ...files]); }
     return await fs.promises.readFile(out);
   } finally { fs.promises.rm(dir, { recursive: true, force: true }).catch(() => {}); }
 });

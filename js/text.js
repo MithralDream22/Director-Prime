@@ -124,6 +124,7 @@ export function drawText(ctx, src, S, x, y, maxW = null, rot = 0, { measureOnly 
     ctx.fill();
     ctx.restore();
   }
+  if (S.ghost) { ctx.restore(); return box; } // the letters are being typed on top (inline editor)
   const innerW = boxW - pad * 2;
   const top = -boxH / 2 + pad;
   ctx.textBaseline = 'middle';

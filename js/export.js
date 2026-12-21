@@ -1,7 +1,7 @@
 // Export: renders the edit into a GIF, a video or an image, saves it to Exports and marks the source as used.
 
-import { h, toast, modal, makeCanvas, seg, select, slider, switchEl, numField } from './util.js';
-import { frameOf, renderFrame, outSize, GIF_PRESETS, GIF_DITHERS, clipLength } from './doc.js';
+import { h, toast, modal, makeCanvas, seg, select, slider, switchEl, numField, debounce } from './util.js';
+import { frameOf, renderFrame, outSize, GIF_PRESETS, GIF_DITHERS, clipLength, outLength } from './doc.js';
 import { mediabunny, eachVideoFrame, inputFor } from './media.js';
 import { lib, thumbUrl } from './library.js';
 import { toSrt } from './subs.js';
@@ -18,20 +18,28 @@ export const FORMATS = {
 
 // ------------------------------------------------------------------ frame plan
 
-/** The frames of the output: [{src: source time, t: output time, delay: ms}] */
-export function framePlan(src, doc, fps) {
+/**
+ * The frames of the output: [{src: source time, t: clip time (for captions), delay: ms}].
+ * fps 0 = a GIF source's own frames. The speed (doc.speed, 1 = 100 %) shortens or stretches the delays:
+ * captions and subtitles stay on the same picture whatever the speed.
+ */
+export function framePlan(src, doc, fps, speed = doc.speed || 1) {
   const a = doc.trim.a, b = doc.trim.b, out = [];
   if (src.kind === 'gif' && !fps) {
     for (const f of src.frames) {
       const s = Math.max(f.t, a), e = Math.min(f.t + f.delay / 1000, b);
-      if (e - s > 0.005) out.push({ src: f.t, t: s - a, delay: Math.round((e - s) * 1000) });
+      if (e - s > 0.005) out.push({ src: f.t, t: s - a, delay: Math.max(10, Math.round(((e - s) * 1000) / speed)) });
     }
     return out;
   }
-  const step = 1 / fps;
-  for (let t = a; t < b - 1e-6; t += step) out.push({ src: t, t: t - a, delay: Math.round(Math.min(step, b - t) * 1000) });
+  const L = b - a, step = 1 / fps, n = Math.max(1, Math.ceil((L / speed) * fps - 1e-6));
+  for (let k = 0; k < n; k++) {
+    const to = k * step, tc = to * speed;
+    out.push({ src: a + tc, t: tc, delay: Math.round(Math.min(step, L / speed - to) * 1000) });
+  }
   return out;
 }
+const gifFps = (src, doc) => (src.kind === 'gif' && doc.out.gif.keepTiming ? 0 : doc.out.gif.fps || 12);
 
 /** Calls fn(drawer, frame, i) for every planned frame. */
 async function eachFrame(src, plan, fn, signal) {
@@ -49,7 +57,7 @@ function stage(doc, w, hh) {
 
 export async function renderGif(src, doc, o, onProgress, signal) {
   const { w, h: hh } = outSize(doc, o.width);
-  const plan = framePlan(src, doc, src.kind === 'gif' && o.keepTiming ? 0 : o.fps);
+  const plan = framePlan(src, doc, gifFps(src, doc));
   if (!plan.length) throw new Error('The clip is empty: check the trim.');
   const S = stage(doc, w, hh);
   if (o.encoder === 'gifski' && D?.gifski) {
@@ -62,7 +70,7 @@ export async function renderGif(src, doc, o, onProgress, signal) {
     if (signal?.aborted) return null;
     onProgress?.(0.65, 'Encoding with Gifski');
     const fps = plan.length / Math.max(0.05, plan.reduce((s, f) => s + f.delay, 0) / 1000);
-    const bytes = await D.gifski({ frames: pngs, fps, quality: o.gifskiQuality || 90, loop: o.loop, width: w });
+    const bytes = await D.gifski({ frames: pngs, fps, quality: o.gifskiQuality || 90, lossy: o.lossy || 0, loop: o.loop, width: w });
     return { blob: new Blob([bytes], { type: 'image/gif' }), w, h: hh, frames: plan.length };
   }
   const worker = new Worker(new URL('./gifworker.js', import.meta.url), { type: 'module' });
@@ -75,7 +83,7 @@ export async function renderGif(src, doc, o, onProgress, signal) {
       };
       worker.onerror = (e) => rej(new Error(e.message || 'The GIF encoder failed.'));
     });
-    worker.postMessage({ type: 'start', w, h: hh, opts: { dither: o.dither, colors: o.colors, loop: o.loop } });
+    worker.postMessage({ type: 'start', w, h: hh, opts: { dither: o.dither, colors: o.colors, loop: o.loop, lossy: o.lossy || 0 } });
     await eachFrame(src, plan, async (drawer, f, i) => {
       S.draw(drawer, f.t);
       const data = S.ctx.getImageData(0, 0, w, hh).data;
@@ -111,7 +119,8 @@ export async function renderVideo(src, doc, o, onProgress, signal) {
   const output = new M.Output({ format, target });
   const quality = M[QUALITY[o.quality] || 'QUALITY_HIGH'];
   const S = stage(doc, w, hh);
-  if (src.kind === 'video') {
+  const speed = doc.speed || 1;
+  if (src.kind === 'video' && Math.abs(speed - 1) < 1e-3) {
     const input = await inputFor(src.item, src.url);
     const conv = await M.Conversion.init({
       input, output, trim: { start: doc.trim.a, end: doc.trim.b },
@@ -124,17 +133,21 @@ export async function renderVideo(src, doc, o, onProgress, signal) {
     signal?.addEventListener('abort', abort);
     try { await conv.execute(); } catch (e) { if (signal?.aborted) return null; throw e; } finally { signal?.removeEventListener('abort', abort); }
   } else {
-    // GIF source: frames with their own timing
+    // frame by frame: GIF sources (their own timing), and videos played faster or slower (no sound then)
+    const fps = src.kind === 'video' ? Math.min(60, Math.round(src.fps) || 30) : 0;
+    const plan = framePlan(src, doc, fps, speed);
+    const rate = src.kind === 'video' ? fps : Math.min(60, Math.round((src.fps || 15) / speed) || 15);
     const vs = new M.CanvasSource(S.cv, { codec, bitrate: quality });
-    output.addVideoTrack(vs, { frameRate: Math.min(60, Math.round(src.fps) || 15) });
+    output.addVideoTrack(vs, { frameRate: Math.max(1, rate) });
     await output.start();
-    const plan = framePlan(src, doc, 0);
-    for (let i = 0; i < plan.length; i++) {
-      if (signal?.aborted) { await output.cancel(); return null; }
-      S.draw(src.picture(plan[i].src), plan[i].t);
-      await vs.add(plan[i].t, plan[i].delay / 1000);
+    let at = 0;
+    await eachFrame(src, plan, async (drawer, f, i) => {
+      S.draw(drawer, f.t);
+      await vs.add(at, f.delay / 1000);
+      at += f.delay / 1000;
       onProgress?.((i + 1) / plan.length, 'Encoding video');
-    }
+    }, signal);
+    if (signal?.aborted) { await output.cancel(); return null; }
     await output.finalize();
   }
   const type = o.format === 'webm' ? 'video/webm' : 'video/mp4';
@@ -151,6 +164,69 @@ export async function renderImage(src, doc, o) {
   const type = { png: 'image/png', jpg: 'image/jpeg', webp: 'image/webp' }[o.format] || 'image/png';
   const blob = await new Promise((r) => S.cv.toBlob(r, type, o.quality));
   return { blob, w, h: hh, frames: 1 };
+}
+
+// ------------------------------------------------------------------ size estimate
+
+const CODEC_FACTOR = { avc: 1, hevc: 0.6, vp9: 0.6, av1: 0.4, vp8: 1.2 };
+const QUALITY_FACTOR = { low: 0.3 * Math.exp(2.5538 * 0.25), medium: 0.3 * Math.exp(2.5538 * 0.5), high: 0.3 * Math.exp(2.5538 * 0.75), best: 0.3 * Math.exp(2.5538) };
+let sampleCache = null; // rendered sample frames, reused while only the encoder options change
+
+/** Encodes frames in the GIF worker; resolves to {bytes} or, with opts.estimate, {header, sizes}. */
+function gifWorker(w, hh, frames, opts, signal) {
+  const worker = new Worker(new URL('./gifworker.js', import.meta.url), { type: 'module' });
+  return new Promise((res, rej) => {
+    const stop = () => { worker.terminate(); rej(new DOMException('aborted', 'AbortError')); };
+    signal?.addEventListener('abort', stop, { once: true });
+    worker.onmessage = (e) => {
+      if (e.data.type === 'estimate' || e.data.type === 'done') { signal?.removeEventListener('abort', stop); worker.terminate(); res(e.data); }
+      else if (e.data.type === 'error') { worker.terminate(); rej(new Error(e.data.message)); }
+    };
+    worker.onerror = (e) => { worker.terminate(); rej(new Error(e.message || 'The GIF encoder failed.')); };
+    worker.postMessage({ type: 'start', w, h: hh, opts });
+    for (const f of frames) { const copy = f.data.slice(); worker.postMessage({ type: 'frame', data: copy.buffer, delay: f.delay, run: f.run }, [copy.buffer]); }
+    worker.postMessage({ type: 'finish' });
+  });
+}
+
+/**
+ * About how big the export will be, in bytes: {bytes, exact}.
+ * GIF: a few short runs of real frames go through the same encoder; the first frame of a run tells what a full
+ * frame costs, the others what a changing frame costs. Video: the encoder's bitrate for this size and quality.
+ */
+export async function estimateSize(src, doc, fmt, { codec = 'avc', signal } = {}) {
+  const O = doc.out;
+  if (fmt === 'gif') {
+    const { w, h: hh } = outSize(doc, O.gif.width);
+    const plan = framePlan(src, doc, gifFps(src, doc));
+    const N = plan.length;
+    if (!N) return { bytes: 0, exact: true };
+    const all = N <= 12, runLen = all ? N : 4;
+    const starts = all ? [0] : [0.12, 0.5, 0.82].map((f) => Math.min(N - runLen, Math.floor(f * N)));
+    const pick = [];
+    starts.forEach((s0, r) => { for (let i = s0; i < s0 + runLen; i++) pick.push({ ...plan[i], run: r }); });
+    const key = JSON.stringify([doc.layers, doc.subs, doc.band, doc.crop, doc.rot, doc.flipH, w, hh, pick.map((f) => f.src.toFixed(4))]);
+    if (sampleCache?.key !== key) {
+      const S = stage(doc, w, hh), frames = [];
+      await eachFrame(src, pick, async (drawer, f) => { S.draw(drawer, f.t); frames.push({ data: S.ctx.getImageData(0, 0, w, hh).data, delay: f.delay, run: f.run }); }, signal);
+      if (signal?.aborted) return null;
+      sampleCache = { key, frames };
+    }
+    const r = await gifWorker(w, hh, sampleCache.frames, { dither: O.gif.dither, colors: O.gif.colors, loop: O.gif.loop, lossy: O.gif.lossy || 0, estimate: true }, signal);
+    if (all) return { bytes: r.header + r.sizes.reduce((t, x) => t + x.bytes, 0), exact: O.gif.encoder !== 'gifski' };
+    const firsts = r.sizes.filter((x) => x.first), rest = r.sizes.filter((x) => !x.first);
+    const avg = (l) => l.reduce((t, x) => t + x.bytes, 0) / Math.max(1, l.length);
+    return { bytes: Math.round(r.header + avg(firsts) + (N - 1) * avg(rest)), exact: false };
+  }
+  if (fmt === 'mp4' || fmt === 'webm') {
+    const { w, h: hh } = outSize(doc, O.video.width, 0, true);
+    const secs = src.kind === 'gif' ? framePlan(src, doc, 0).reduce((t, f) => t + f.delay, 0) / 1000 : outLength(doc);
+    const vbr = 3e6 * Math.pow((w * hh) / (1920 * 1080), 0.95) * (CODEC_FACTOR[codec] ?? 1) * (QUALITY_FACTOR[O.video.quality] || QUALITY_FACTOR.high);
+    const audio = src.kind === 'video' && O.video.audio && Math.abs((doc.speed || 1) - 1) < 1e-3 ? 160e3 : 0;
+    return { bytes: Math.round(((vbr + audio) * secs) / 8 * 1.02 + 4000), exact: false };
+  }
+  const r = await renderImage(src, doc, O.image);
+  return { bytes: r.blob.size, exact: true };
 }
 
 // ------------------------------------------------------------------ dialog
@@ -174,35 +250,56 @@ export async function exportDialog(src, doc, item, { onChange } = {}) {
   const info = h('div.small.muted');
   let pattern = state.settings.namePattern || '{name}';
 
+  const sizeLine = h('span'), estLine = h('span.estimate');
+  info.append(sizeLine, estLine);
+  let estGen = 0, estCtl = null;
+  const runEstimate = debounce(async () => {
+    const gen = ++estGen;
+    estCtl?.abort(); estCtl = new AbortController();
+    estLine.textContent = ' · estimating the size…';
+    try {
+      const r = await estimateSize(src, doc, fmt, { codec: support[fmt] || 'avc', signal: estCtl.signal });
+      if (gen !== estGen || !r) return;
+      const rough = fmt === 'gif' && O.gif.encoder === 'gifski' && gifski ? ' (measured with the built-in encoder)' : '';
+      estLine.textContent = ` · ${r.exact ? '' : '≈ '}${fmtSize(r.bytes)}${rough}`;
+      estLine.title = r.exact ? 'The size of the file' : fmt === 'gif' ? 'Estimated by encoding a few stretches of the clip' : 'Estimated from the encoder\'s bitrate for this size and quality';
+    } catch (e) { if (gen === estGen && e?.name !== 'AbortError') { estLine.textContent = ''; console.warn('estimate', e); } }
+  }, 350);
   const sizeInfo = () => {
     const width = fmt === 'gif' ? O.gif.width : kind === 'image' ? O.image.width : O.video.width;
     const s = outSize(doc, width, 0, fmt === 'mp4' || fmt === 'webm');
-    const len = clipLength(doc);
     let t = `${s.w} × ${s.h} px`;
-    if (kind !== 'image') t += ` · ${len.toFixed(2)} s`;
-    if (fmt === 'gif') { const n = framePlan(src, doc, kind === 'gif' && O.gif.keepTiming ? 0 : O.gif.fps).length; t += ` · ${n} frames`; }
-    info.textContent = t;
+    if (kind !== 'image') t += ` · ${outLength(doc).toFixed(2)} s`;
+    if (fmt === 'gif') t += ` · ${framePlan(src, doc, gifFps(src, doc)).length} frames`;
+    sizeLine.textContent = t;
+    runEstimate();
   };
   const draw = () => {
     const rows = [];
     rows.push(h('div.row', h('span.label', 'Format'), seg(FORMATS[kind].map(([id, l]) => [id, l + ((id === 'mp4' || id === 'webm') && !support[id] ? ' ✕' : ''), (id === 'mp4' || id === 'webm') && !support[id] ? 'Not available on this device' : '']), fmt, (v) => { fmt = v; if (kind === 'image') O.image.format = v; else { O.kind = v === 'gif' ? 'gif' : 'video'; if (v !== 'gif') O.video.format = v; } onChange?.(); draw(); })));
     if (fmt === 'gif') {
       const G = O.gif;
+      const speed = Math.round((doc.speed || 1) * 100);
       rows.push(h('div.section',
         h('div.label', 'GIF'),
-        h('div.presets-row', GIF_PRESETS.map(([id, label, p]) => h('button.chip' + (G.preset === id ? '.on' : ''), { on: { click: () => { Object.assign(G, p, { preset: id }); onChange?.(); draw(); } } }, label))),
+        h('div.presets-row', GIF_PRESETS.map(([id, label, p]) => h('button.chip' + (G.preset === id && G.width === p.width ? '.on' : ''), { on: { click: () => { Object.assign(G, p, { preset: id }); onChange?.(); draw(); } } }, label))),
         h('div.row.wrap',
-          numField('Width', G.width, (v) => { G.width = v; G.preset = 'custom'; onChange?.(); sizeInfo(); }, { min: 0, max: 4096, step: 10, unit: 'px (0 = original)' }),
+          numField('Width', G.width, (v) => { G.width = v; G.preset = 'custom'; onChange?.(); draw(); }, { min: 0, max: 4096, step: 10, unit: 'px (0 = original)' }),
           kind === 'gif' ? switchEl('Keep the GIF\'s own timing', !!G.keepTiming, (v) => { G.keepTiming = v; onChange?.(); draw(); }) : null,
-          kind === 'gif' && G.keepTiming ? null : numField('Frame rate', G.fps, (v) => { G.fps = v; G.preset = 'custom'; onChange?.(); sizeInfo(); }, { min: 1, max: 50, step: 1, unit: 'fps' })),
+          kind === 'gif' && G.keepTiming ? null : numField('Frame rate', G.fps, (v) => { G.fps = v; setSettings({ lastGifFps: v }); onChange?.(); sizeInfo(); }, { min: 1, max: 50, step: 1, unit: 'fps' })),
+        h('div.small.muted', `Speed ${speed} %${speed !== 100 ? ` (plays in ${outLength(doc).toFixed(2)} s instead of ${clipLength(doc).toFixed(2)} s)` : ''}. Frame rate and speed are also under the picture.`),
         h('div.row.wrap', h('span.small.muted', 'Encoder'),
           seg([['builtin', 'Built-in'], ...(gifski ? [['gifski', 'Gifski']] : [])], gifski ? G.encoder : 'builtin', (v) => { G.encoder = v; onChange?.(); draw(); })),
         G.encoder === 'gifski' && gifski
-          ? slider('Quality', 30, 100, 1, G.gifskiQuality || 90, (v) => { G.gifskiQuality = v; onChange?.(); })
+          ? slider('Quality', 30, 100, 1, G.gifskiQuality || 90, (v, done) => { G.gifskiQuality = v; onChange?.(); if (done) runEstimate(); })
           : h('div.col',
             h('div.row.wrap', h('span.small.muted', 'Colours'), select(GIF_DITHERS.map(([id, l]) => [id, l]), G.dither, (v) => { G.dither = v; onChange?.(); draw(); }),
-              numField('Max colours', G.colors, (v) => { G.colors = v; onChange?.(); }, { min: 4, max: 255, step: 1 })),
+              numField('Max colours', G.colors, (v) => { G.colors = v; onChange?.(); runEstimate(); }, { min: 4, max: 255, step: 1 })),
             h('div.small.muted', (GIF_DITHERS.find((d) => d[0] === G.dither) || GIF_DITHERS[0])[2])),
+        h('div.row.wrap', switchEl('Lossy compression', G.lossy > 0, (v) => { G.lossy = v ? (G.lossyLevel || 40) : 0; setSettings({ gifLossy: G.lossy }); onChange?.(); draw(); },
+          'Lets the encoder swap pixels for near colours where that compresses better. Files get much smaller; up close you may see a little grain.'),
+        G.lossy > 0 ? slider('Strength', 5, 100, 1, G.lossy, (v, done) => { G.lossy = G.lossyLevel = v; if (done) { setSettings({ gifLossy: v }); onChange?.(); runEstimate(); } }) : null),
+        G.lossy > 0 ? h('div.small.muted', 'On for every GIF you export from now on, until you switch it off. 30–50 is barely visible; above 70 the grain shows.') : null,
         h('div.row.wrap', h('span.small.muted', 'Loop'), seg([[0, 'Forever'], [-1, 'Play once'], ['n', 'Times…']], G.loop > 0 ? 'n' : G.loop, (v) => { G.loop = v === 'n' ? 3 : v; onChange?.(); draw(); }),
           G.loop > 0 ? numField('Repeats', G.loop, (v) => { G.loop = v; onChange?.(); }, { min: 1, max: 100 }) : null),
         !gifski && D ? h('div.small.muted', 'Tip: install gifski (sudo pacman -S gifski) for an extra, slower, best-looking encoder.') : null,
@@ -212,15 +309,16 @@ export async function exportDialog(src, doc, item, { onChange } = {}) {
       rows.push(h('div.section', h('div.label', 'Video'),
         !support[fmt] ? h('div.small', { style: { color: 'var(--danger)' } }, `${fmt.toUpperCase()} encoding isn't available on this device.`) : h('div.small.muted', `Codec: ${support[fmt]}`),
         h('div.row.wrap', numField('Width', V.width, (v) => { V.width = v; onChange?.(); sizeInfo(); }, { min: 0, max: 7680, step: 10, unit: 'px (0 = original)' }),
-          h('span.small.muted', 'Quality'), seg([['medium', 'Medium'], ['high', 'High'], ['best', 'Best']], V.quality, (v) => { V.quality = v; onChange?.(); })),
-        kind === 'video' ? switchEl('Keep the sound', V.audio, (v) => { V.audio = v; onChange?.(); }) : null,
+          h('span.small.muted', 'Quality'), seg([['medium', 'Medium'], ['high', 'High'], ['best', 'Best']], V.quality, (v) => { V.quality = v; onChange?.(); runEstimate(); })),
+        kind === 'video' && Math.abs((doc.speed || 1) - 1) < 1e-3 ? switchEl('Keep the sound', V.audio, (v) => { V.audio = v; onChange?.(); runEstimate(); }) : null,
+        kind === 'video' && Math.abs((doc.speed || 1) - 1) >= 1e-3 ? h('div.small.muted', `Played at ${Math.round(doc.speed * 100)} %, so the video is saved without sound.`) : null,
         doc.subs.items.length ? switchEl('Also save the subtitles as an .srt file', V.srt, (v) => { V.srt = v; onChange?.(); }) : null,
       ));
     } else {
       const I = O.image;
       rows.push(h('div.section', h('div.label', 'Image'),
         h('div.row.wrap', numField('Width', I.width, (v) => { I.width = v; onChange?.(); sizeInfo(); }, { min: 0, max: 8192, step: 10, unit: 'px (0 = original)' })),
-        fmt !== 'png' ? slider('Quality', 0.5, 1, 0.01, I.quality, (v) => { I.quality = v; onChange?.(); }, (v) => Math.round(v * 100) + '%') : null));
+        fmt !== 'png' ? slider('Quality', 0.5, 1, 0.01, I.quality, (v, done) => { I.quality = v; onChange?.(); if (done) runEstimate(); }, (v) => Math.round(v * 100) + '%') : null));
     }
     const nameInp = h('input.input', { value: pattern, title: '{name} is the source file\'s name, {date} and {time} are now. The extension is added for you; an existing file is never overwritten.' });
     nameInp.addEventListener('input', () => { pattern = nameInp.value; });
@@ -231,6 +329,7 @@ export async function exportDialog(src, doc, item, { onChange } = {}) {
   };
   draw();
   const go = await modal('Export', body, [{ label: 'Cancel', value: false }, { label: '⤓ Export', primary: true, value: true }], { wide: true });
+  estGen++; estCtl?.abort(); runEstimate.cancel?.();
   if (!go) return null;
   if ((fmt === 'mp4' || fmt === 'webm') && !support[fmt]) { toast(`${fmt.toUpperCase()} isn't available on this device.`); return null; }
   setSettings({ namePattern: pattern });

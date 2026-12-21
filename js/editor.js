@@ -8,8 +8,9 @@ import {
   ASPECTS, aspectValue, TEXT_STYLES, BAND_STYLES, SHAPES, newDoc, normDoc, newLayer, newSub, styleFrom, rotated, cropOf, frameOf,
   renderFrame, drawPicture, placeLayer, activeAt, bubbleGroup, activeSub, resolveStyle, paletteOf, contrastText, clipLength, isTimed, dockBox,
 } from './doc.js';
-import { drawText, FONTS, wrapSelection, plainText } from './text.js';
-import { body as bubbleBody, tailTip } from './bubbles.js';
+import { drawText, FONTS, plainText } from './text.js';
+import { markupToHtml, htmlToMarkup, caretTo } from './inlinetext.js';
+import { body as bubbleBody, tailTip, fontOf as bubbleFont } from './bubbles.js';
 import { openSource } from './media.js';
 import { lib } from './library.js';
 import { timeline, fmtTime } from './timeline.js';
@@ -38,6 +39,10 @@ export async function editorView(item, { onExit }) {
   };
   if (!saved) {
     if (src.kind === 'image') E.doc.out.kind = 'image';
+    // carry over the last frame rate and lossy setting, so every new clip exports the same way
+    const st = state.settings;
+    if (st.lastGifFps) E.doc.out.gif.fps = st.lastGifFps;
+    if (st.gifLossy) { E.doc.out.gif.lossy = st.gifLossy; E.doc.out.gif.lossyLevel = st.gifLossy; }
     E.mode = 'caption';
   }
 
@@ -71,6 +76,7 @@ export async function editorView(item, { onExit }) {
   }, 350);
   E.changed = (commit = true) => { redraw(); TL?.place(); if (commit) { snap(); saveDraft(); TL?.rebuild(); } placeFloat(); };
   function undoRedo(from, to) {
+    endEdit();
     snap.flush();
     if (!from.length) return;
     to.push(JSON.stringify(E.doc));
@@ -79,7 +85,7 @@ export async function editorView(item, { onExit }) {
     saveDraft(); redraw(); TL?.rebuild(); refreshSide(); refreshTools();
   }
   E.refreshSide = () => refreshSide();
-  E.select = (id) => { if (E.sel === id) return; E.sel = id; refreshSide(); TL?.rebuild(); redraw(); placeFloat(); };
+  E.select = (id) => { if (E.sel === id) return; if (E.editing && E.editing.L.id !== id) endEdit(); E.sel = id; refreshSide(); TL?.rebuild(); redraw(); placeFloat(); };
   const findSel = () => {
     if (!E.sel) return null;
     if (E.sel.startsWith('sub:')) return E.doc.subs.items.find((s) => 'sub:' + s.id === E.sel) || null;
@@ -103,7 +109,7 @@ export async function editorView(item, { onExit }) {
     if (!isTimed(E.doc) || E.playing) return;
     E.playing = true;
     if (E.t >= clipLength(E.doc) - 0.02) E.seek(0);
-    if (src.kind === 'video') { src.video.muted = false; src.video.play().catch(() => { src.video.muted = true; src.video.play().catch(() => {}); }); }
+    if (src.kind === 'video') { src.video.playbackRate = E.doc.speed || 1; src.video.muted = false; src.video.play().catch(() => { src.video.muted = true; src.video.play().catch(() => {}); }); }
     clock = { at: performance.now(), t: E.t };
     const step = () => {
       if (!E.playing) return;
@@ -113,12 +119,12 @@ export async function editorView(item, { onExit }) {
         if (ct >= E.doc.trim.b - 0.01 || ct < E.doc.trim.a - 0.05 || src.video.ended) { src.video.currentTime = E.doc.trim.a; if (src.video.paused) src.video.play().catch(() => {}); }
         E.t = clamp(src.video.currentTime - E.doc.trim.a, 0, L);
       } else {
-        let t = clock.t + (performance.now() - clock.at) / 1000;
+        let t = clock.t + ((performance.now() - clock.at) / 1000) * (E.doc.speed || 1);
         if (t >= L) { clock = { at: performance.now(), t: 0 }; t = 0; }
         E.t = t;
       }
-      if (E.gifFpsPreview) {
-        const f = Math.floor(E.t * (E.doc.out.gif.fps || 12));
+      if (E.gifFpsPreview && previewFps()) {
+        const f = Math.floor((E.t / (E.doc.speed || 1)) * previewFps());
         if (f !== lastDrawnFrame) { lastDrawnFrame = f; redraw(); }
       } else redraw();
       TL?.tick();
@@ -129,6 +135,14 @@ export async function editorView(item, { onExit }) {
   };
   E.pause = () => { if (!E.playing) return; E.playing = false; cancelAnimationFrame(raf); if (src.kind === 'video') src.video.pause(); TL?.tick(); redraw(); };
   E.togglePlay = () => (E.playing ? E.pause() : E.play());
+  /** Frame rate the export will have (0: a GIF's own timing). */
+  const previewFps = () => (E.doc.src.kind === 'gif' && E.doc.out.gif.keepTiming ? 0 : E.doc.out.gif.fps || 12);
+  E.setSpeed = (v) => {
+    E.doc.speed = clamp(v, 0.1, 10);
+    if (src.kind === 'video') src.video.playbackRate = E.doc.speed;
+    clock = { at: performance.now(), t: E.t };
+    E.changed();
+  };
   E.setTrimAt = (key) => {
     const T = E.doc.trim, st = T.a + E.t;
     if (key === 'a') { T.a = clamp(st, 0, T.b - 0.1); E.t = 0; }
@@ -177,12 +191,12 @@ export async function editorView(item, { onExit }) {
     ctx.clearRect(0, 0, cv.width, cv.height);
     ctx.setTransform(dpr * V.k, 0, 0, dpr * V.k, dpr * V.ox, dpr * V.oy);
     let t = E.t;
-    if (E.playing && E.gifFpsPreview) { const fps = E.doc.out.gif.fps || 12; t = Math.floor(t * fps) / fps; }
+    if (E.playing && E.gifFpsPreview && previewFps()) { const fps = previewFps(), sp = E.doc.speed || 1; t = (Math.floor((t / sp) * fps) * sp) / fps; }
     const pic = src.picture(E.doc.trim.a + t);
     ctx.imageSmoothingQuality = 'high';
     if (E.mode === 'crop') return drawCropMode(pic);
     ctx.save(); ctx.shadowColor = 'rgba(0,0,0,.45)'; ctx.shadowBlur = 24 / V.k; ctx.fillStyle = '#000'; ctx.fillRect(0, 0, F.W, F.H); ctx.restore();
-    renderFrame(ctx, E.doc, pic, t);
+    renderFrame(ctx, E.doc, pic, t, { ghost: E.editing?.L.id });
     // overlays
     const lw = 1 / V.k;
     if (E.mode === 'caption') {
@@ -213,6 +227,7 @@ export async function editorView(item, { onExit }) {
       ctx.strokeRect(F.pic.x, F.pic.y, F.pic.w, F.pic.h); ctx.restore();
     }
     zoomEl.textContent = Math.round(V.k * 100) + '%';
+    if (E.editing) placeEditor();
   }
   const accent = () => getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() || '#f5f3c2';
 
@@ -317,18 +332,15 @@ export async function editorView(item, { onExit }) {
     const p = toFrame(e);
     if (E.mode === 'crop') return cropDown(p);
     const hit = hitLayer(p);
+    // typing in a box: a click on its handles still works, anywhere else ends the typing
+    if (E.editing && !(hit && hit.L.id === E.editing.L.id && hit.part !== 'move')) endEdit();
     if (hit) {
       E.pause();
+      const wasSel = E.sel === hit.L.id;
       E.select(hit.L.id);
       const L = hit.L, F = frameOf(E.doc);
-      const start = { p, x: L.x, y: L.y, w: L.w, rot: L.rot, size: L.style.size, tail: { ...L.tail }, B: hit.B };
-      if (L.dock && hit.part === 'move') { // pulling a docked caption out of its band makes it free
-        const P = placeLayer(E.doc, L, F);
-        L.x = P.x / F.W; L.y = P.y / F.H; L.w = P.maxW / F.W; L.style.size = P.S.px / F.short; L.dock = null;
-        Object.assign(start, { x: L.x, y: L.y, w: L.w, size: L.style.size });
-        refreshSide();
-      }
-      gesture = { kind: 'layer', part: hit.part, L, start, F };
+      const start = { p, x: L.x, y: L.y, w: L.w, rot: L.rot, size: L.style.size, tail: { ...L.tail }, B: hit.B, sx: e.clientX, sy: e.clientY };
+      gesture = { kind: 'layer', part: hit.part, L, start, F, wasSel, moved: false };
       return;
     }
     if (isTimed(E.doc) || E.mode === 'subs') {
@@ -369,11 +381,14 @@ export async function editorView(item, { onExit }) {
     if (!gesture) return;
     if (gesture.kind === 'pinch' && pointers.size) { gesture = null; return; }
     const g = gesture; gesture = null;
+    // a click on a caption that was already selected: type in it, with the caret where it was clicked
+    if (g.kind === 'layer' && g.part === 'move' && !g.moved && g.wasSel && e.type === 'pointerup') { startEdit(g.L, { x: e.clientX, y: e.clientY }); return; }
+    if (g.kind === 'layer' && !g.moved) { placeFloat(); return; }
     if (g.kind === 'layer' || g.kind === 'crop' || g.kind === 'subs') { E.changed(); refreshSideValues(); }
   };
   cv.addEventListener('pointerup', end); cv.addEventListener('pointercancel', end);
   cv.addEventListener('contextmenu', (e) => e.preventDefault());
-  cv.addEventListener('dblclick', (e) => { const hit = hitLayer(toFrame(e)); if (hit) { E.select(hit.L.id); focusText(); } });
+  cv.addEventListener('dblclick', (e) => { const hit = hitLayer(toFrame(e)); if (hit) startEdit(hit.L, { x: e.clientX, y: e.clientY }); });
 
   function hoverCursor(e) {
     const p = toFrame(e);
@@ -385,6 +400,16 @@ export async function editorView(item, { onExit }) {
 
   function layerMove(p, e) {
     const { L, start, F, part } = gesture;
+    if (!gesture.moved) {
+      if (Math.hypot(e.clientX - start.sx, e.clientY - start.sy) < 4) return; // still a click (a click into the box types)
+      gesture.moved = true;
+      if (L.dock && part === 'move') { // pulling a docked caption out of its band makes it free
+        const P = placeLayer(E.doc, L, F);
+        L.x = P.x / F.W; L.y = P.y / F.H; L.w = P.maxW / F.W; L.style.size = P.S.px / F.short; L.dock = null;
+        Object.assign(start, { x: L.x, y: L.y, w: L.w, size: L.style.size });
+        refreshSide();
+      }
+    }
     const dx = p.x - start.p.x, dy = p.y - start.p.y;
     if (part === 'move') {
       let x = start.x + dx / F.W, y = start.y + dy / F.H;
@@ -479,11 +504,28 @@ export async function editorView(item, { onExit }) {
   function buildFloat() {
     const L = E.selLayer();
     if (!L) { floatBar.replaceChildren(); placeFloat(); return; }
-    const fb = (label, title, fn, on = false) => h('button.fb' + (on ? '.on' : ''), { title, on: { click: (e) => { e.stopPropagation(); fn(); } } }, label);
+    // pointerdown is held back so the words selected in the box stay selected
+    const fb = (label, title, fn, on = false) => h('button.fb' + (on ? '.on' : ''), { title, on: { pointerdown: (e) => e.preventDefault(), click: (e) => { e.stopPropagation(); fn(); } } }, label);
+    const editing = E.editing?.L === L;
     const items = [h('span.fb-title', L.kind === 'bubble' ? '💬' : 'T')];
     if (L.kind !== 'bubble') {
-      items.push(fb('B', 'Bold (Ctrl B)', () => { L.style.bold = !L.style.bold; E.changed(); buildFloat(); refreshSideValues(); }, L.style.bold));
-      items.push(fb('I', 'Italic (Ctrl I)', () => { L.style.italic = !L.style.italic; E.changed(); buildFloat(); refreshSideValues(); }, L.style.italic));
+      items.push(fb(h('b', 'B'), editing ? 'Bold: the selected words, or the whole caption (Ctrl B)' : 'Bold (Ctrl B)', () => format('bold'), L.style.bold));
+      items.push(fb(h('i', 'I'), editing ? 'Italic: the selected words, or the whole caption (Ctrl I)' : 'Italic (Ctrl I)', () => format('italic'), L.style.italic));
+      if (editing) {
+        items.push(fb(h('u', 'U'), 'Underline the selected words (Ctrl U)', () => format('underline')));
+        items.push(fb(h('s', 'S'), 'Strike out the selected words', () => format('strikeThrough')));
+        let saved = null;
+        const ci = h('input', { type: 'color', value: /^#[0-9a-f]{6}$/i.test(L.style.color) ? L.style.color : '#ff3366', title: 'Colour of the selected words' });
+        const keep = () => { const sel = getSelection(); saved = sel.rangeCount ? sel.getRangeAt(0).cloneRange() : null; if (E.editing) E.editing.keep = true; };
+        ci.addEventListener('pointerdown', keep); ci.addEventListener('focus', () => { if (!saved) keep(); });
+        ci.addEventListener('change', () => {
+          if (!E.editing) return;
+          E.editing.keep = false; E.editing.el.focus({ preventScroll: true });
+          if (saved) { const sel = getSelection(); sel.removeAllRanges(); sel.addRange(saved); }
+          format('foreColor', ci.value); saved = null;
+        });
+        items.push(h('label.fb.color-words', { title: 'Colour of the selected words' }, ci, 'A'));
+      }
       items.push(h('span.fb-sep'));
       for (const [a, ic] of [['left', '⇤'], ['center', '≡'], ['right', '⇥']]) items.push(fb(ic, 'Align ' + a, () => { L.style.align = a; E.changed(); buildFloat(); }, L.style.align === a));
     } else for (const [id, ic, tip] of SHAPES) items.push(fb(ic, tip, () => { L.shape = id; E.changed(); buildFloat(); }, L.shape === id));
@@ -491,7 +533,8 @@ export async function editorView(item, { onExit }) {
     items.push(fb('−', 'Smaller', () => { L.style.size = Math.max(0.01, L.style.size / 1.12); E.changed(); refreshSideValues(); }));
     items.push(fb('+', 'Bigger', () => { L.style.size = Math.min(0.6, L.style.size * 1.12); E.changed(); refreshSideValues(); }));
     items.push(h('span.fb-sep'));
-    items.push(fb('✎', 'Edit the text (double-click)', () => focusText()));
+    if (!editing) items.push(fb('✎', 'Type in the box (click it again, or double-click)', () => focusText()));
+    else items.push(fb('✓', 'Done typing (Esc)', () => endEdit()));
     items.push(fb('⧉', 'Duplicate (Ctrl D)', () => duplicate()));
     if (isTimed(E.doc)) items.push(fb('⏱', 'Show from the playhead to the end', () => { L.a = E.t; L.b = L.b != null && L.b > E.t ? L.b : null; E.changed(); refreshSide(); }));
     items.push(fb('🗑', 'Delete (Del)', () => removeSel(), false));
@@ -521,10 +564,11 @@ export async function editorView(item, { onExit }) {
     setMode('caption');
     E.select(L.id);
     E.changed();
-    focusText(true);
+    startEdit(L, { selectAll: true });
     return L;
   }
   function duplicate() {
+    endEdit();
     const L = E.selLayer(); if (!L) return;
     const c = clone(L); c.id = 'ly' + Math.random().toString(36).slice(2, 9); c.dock = null;
     if (L.dock) { const F = frameOf(E.doc), P = placeLayer(E.doc, L, F); c.x = P.x / F.W; c.y = P.y / F.H; c.w = P.maxW / F.W; }
@@ -534,6 +578,7 @@ export async function editorView(item, { onExit }) {
   }
   function removeSel() {
     if (!E.sel) return;
+    endEdit();
     if (E.sel.startsWith('sub:')) E.doc.subs.items = E.doc.subs.items.filter((s) => 'sub:' + s.id !== E.sel);
     else E.doc.layers = E.doc.layers.filter((l) => l.id !== E.sel);
     E.sel = null; E.changed(); refreshSide(); buildFloat();
@@ -550,11 +595,96 @@ export async function editorView(item, { onExit }) {
     setMode('subs'); E.select('sub:' + s.id); E.changed(); refreshSide();
     setTimeout(() => sideBody.querySelector(`[data-sub="${s.id}"] textarea`)?.focus(), 30);
   }
-  function focusText(selectAll = false) {
-    if (root.classList.contains('compact')) root.classList.remove('hide-right');
-    setTimeout(() => { const ta = sideBody.querySelector('textarea.layer-text'); if (ta) { ta.focus(); if (selectAll) ta.select(); } }, 30);
+  function focusText(selectAll = false) { const L = E.selLayer(); if (L) startEdit(L, { selectAll }); }
+
+  // ------------------------------------------------------------------ typing inside the box on the picture
+  const baseOf = (L) => (L.kind === 'bubble' ? { bold: L.style.bold, italic: L.style.italic, color: L.style.color } : L.style);
+  /** Lays the editor over its caption: same place, turn, font, size, colours (screen pixels). */
+  function placeEditor() {
+    const ed = E.editing; if (!ed) return;
+    const { el, L } = ed, F = frameOf(E.doc), k = E.view.k, st = el.style;
+    if (L.kind === 'bubble') {
+      const b = bubbleGroup(L, F).bubbles[0], bd = bubbleBody(b), c = toScreen({ x: b.x, y: b.y });
+      Object.assign(st, {
+        left: c.x + 'px', top: c.y + 'px', transform: 'translate(-50%, -50%)', font: bubbleFont({ ...b, size: b.size * k }),
+        lineHeight: b.size * 1.16 * k + 'px', width: (bd.L.w + b.size * 0.7) * k + 'px', padding: '0', whiteSpace: 'pre-wrap',
+        textAlign: 'center', color: b.color, webkitTextStroke: '', textShadow: '', letterSpacing: '', opacity: '',
+      });
+      return;
+    }
+    const P = placeLayer(E.doc, L, F), S = P.S, rot = P.docked ? 0 : L.rot || 0;
+    const B = drawText(null, L.text || ' ', S, P.x, P.y, P.maxW, rot, { measureOnly: true });
+    const pad = S.bg ? S.px * (S.bgPad ?? 0.35) : S.px * 0.1, c = toScreen({ x: B.x, y: B.y }), px = S.px * k;
+    Object.assign(st, {
+      left: c.x + 'px', top: c.y + 'px', transform: `translate(-50%, -50%) rotate(${rot}deg)`,
+      font: `${S.italic ? 'italic ' : ''}${S.bold ? 700 : 400} ${px}px "${S.font}", "Barlow", sans-serif`,
+      lineHeight: px * (S.lineH || 1.15) + 'px', letterSpacing: (S.letter || 0) * px + 'px', padding: pad * k + 'px',
+      // wraps where the canvas wraps (at maxW), and hugs the text like the canvas box does
+      width: P.maxW && (S.align === 'justify' || S.boxFull) ? (P.maxW + pad * 2) * k + 'px' : 'max-content',
+      maxWidth: P.maxW ? (P.maxW + pad * 2) * k + 'px' : 'none', whiteSpace: P.maxW ? 'pre-wrap' : 'pre', minWidth: px * 0.6 + 'px',
+      textAlign: S.align === 'justify' ? 'justify' : S.align || 'center', color: S.color, opacity: S.opacity ?? 1,
+      webkitTextStroke: S.stroke && S.strokeW > 0 ? `${S.strokeW * px * 2}px ${S.stroke}` : '',
+      textShadow: S.shadow ? `${px * 0.05}px ${px * 0.07}px ${px * 0.18}px ${S.shadowColor || 'rgba(0,0,0,.65)'}` : '',
+    });
+  }
+  /** Start typing in a caption on the picture. at: {x, y} client point for the caret, or {selectAll}. */
+  function startEdit(L, at = {}) {
+    if (!L || L.hidden) return;
+    if (E.mode !== 'caption') setMode('caption');
+    if (E.editing?.L === L) { E.editing.el.focus(); caretTo(E.editing.el, at); return; }
+    endEdit();
+    E.pause();
+    if (E.sel !== L.id) E.select(L.id);
+    const el = h('div.inline-edit', { contenteditable: 'true', spellcheck: 'true', role: 'textbox', 'aria-multiline': 'true', 'aria-label': 'Caption text' });
+    el.innerHTML = markupToHtml(L.text);
+    stageEl.append(el);
+    E.editing = { L, el, keep: false };
+    const sync = () => { L.text = htmlToMarkup(el, baseOf(L)); redraw(); TL?.rebuild(); saveDraft(); placeFloat(); };
+    el.addEventListener('input', sync);
+    el.addEventListener('keydown', (e) => {
+      e.stopPropagation(); // the editor's keys are its own (Space, Delete, T…)
+      const mod = e.ctrlKey || e.metaKey, k = e.key.toLowerCase();
+      if (e.key === 'Escape') { e.preventDefault(); endEdit(); return; }
+      if (e.key === 'Enter') { e.preventDefault(); document.execCommand('insertLineBreak'); return; }
+      if (mod && (k === 'b' || k === 'i' || k === 'u')) { e.preventDefault(); format({ b: 'bold', i: 'italic', u: 'underline' }[k]); return; }
+      if (mod && k === 'e') { e.preventDefault(); endEdit(); doExport(); }
+    });
+    el.addEventListener('paste', (e) => { e.preventDefault(); document.execCommand('insertText', false, e.clipboardData.getData('text/plain')); });
+    el.addEventListener('drop', (e) => e.preventDefault());
+    el.addEventListener('focusout', () => setTimeout(() => { if (E.editing?.el === el && !E.editing.keep && document.activeElement !== el && !floatBar.contains(document.activeElement)) endEdit(); }, 0));
+    el.addEventListener('pointerdown', (e) => e.stopPropagation());
+    placeEditor(); redraw(); buildFloat();
+    el.focus({ preventScroll: true });
+    caretTo(el, at);
+  }
+  function endEdit() {
+    const ed = E.editing; if (!ed) return;
+    E.editing = null;
+    ed.L.text = htmlToMarkup(ed.el, baseOf(ed.L));
+    ed.el.remove();
+    E.changed(); refreshSide();
+  }
+  /** Formats the selected words while typing; with nothing selected, the whole caption. */
+  function format(cmd, value) {
+    const ed = E.editing, L = ed?.L || E.selLayer();
+    if (!L) return;
+    const sel = getSelection(), inside = ed && sel.rangeCount && !sel.isCollapsed && ed.el.contains(sel.anchorNode);
+    if (inside) {
+      document.execCommand('styleWithCSS', false, false);
+      document.execCommand(cmd, false, value);
+      L.text = htmlToMarkup(ed.el, baseOf(L)); redraw(); saveDraft();
+    } else {
+      if (cmd === 'bold') L.style.bold = !L.style.bold;
+      else if (cmd === 'italic') L.style.italic = !L.style.italic;
+      else if (cmd === 'foreColor') L.style.color = value;
+      else if (cmd === 'underline' || cmd === 'strikeThrough') { toast('Select some words first'); return; }
+      if (ed) { ed.el.innerHTML = markupToHtml(L.text); caretTo(ed.el); placeEditor(); }
+      E.changed(); refreshSideValues();
+    }
+    buildFloat();
   }
   async function doExport() {
+    endEdit();
     E.pause();
     snap.flush(); saveDraft.flush();
     const r = await exportDialog(src, E.doc, item, { onChange: () => saveDraft() });
@@ -566,6 +696,7 @@ export async function editorView(item, { onExit }) {
   // ------------------------------------------------------------------ modes and tools
   function setMode(m) {
     if (E.mode === m) return;
+    endEdit();
     E.mode = m;
     if (m !== 'crop') hint.classList.add('hidden');
     fit(); refreshSide(); refreshTools(); redraw(); buildFloat();
@@ -724,30 +855,6 @@ export async function editorView(item, { onExit }) {
     return out;
   }
 
-  function textBox(value, onInput, cls = 'layer-text', placeholder = 'Type the caption…  (Ctrl B bold, Ctrl I italic)') {
-    const ta = h('textarea.input.' + cls, { value, placeholder, rows: 2, spellcheck: true });
-    const grow = () => { ta.style.height = 'auto'; ta.style.height = Math.min(260, ta.scrollHeight + 2) + 'px'; };
-    ta.addEventListener('input', () => { onInput(ta.value); grow(); });
-    ta.addEventListener('blur', () => E.changed());
-    ta.addEventListener('keydown', (e) => {
-      if (!(e.ctrlKey || e.metaKey)) return;
-      const k = e.key.toLowerCase();
-      if (k === 'b') { e.preventDefault(); wrapSelection(ta, '**'); } else if (k === 'i') { e.preventDefault(); wrapSelection(ta, '*'); } else if (k === 'u') { e.preventDefault(); wrapSelection(ta, '__'); }
-    });
-    setTimeout(grow, 0);
-    let pick = '#ff3366';
-    const colorInp = h('input', { type: 'color', value: pick, title: 'Colour for the selected words' });
-    colorInp.addEventListener('change', () => { pick = colorInp.value; wrapSelection(ta, `{${pick}|`, '}'); });
-    const tools = h('div.rich-tools',
-      h('button.btn.small', { title: 'Bold words (Ctrl B)', on: { click: () => wrapSelection(ta, '**') } }, h('b', 'B')),
-      h('button.btn.small', { title: 'Italic words (Ctrl I)', on: { click: () => wrapSelection(ta, '*') } }, h('i', 'I')),
-      h('button.btn.small', { title: 'Underline (Ctrl U)', on: { click: () => wrapSelection(ta, '__') } }, h('u', 'U')),
-      h('button.btn.small', { title: 'Strike out', on: { click: () => wrapSelection(ta, '~~') } }, h('s', 'S')),
-      h('label.btn.small.color-words', { title: 'Colour the selected words' }, colorInp, 'A'),
-      h('span.small.muted.grow', { title: '**bold**  *italic*  __underline__  ~~strike~~  {#ff3366|colour}' }, 'Select words, then format'));
-    return h('div.col', { style: { gap: '4px' } }, ta, tools);
-  }
-
   function timingRow(obj, { allowWhole = true } = {}) {
     if (!isTimed(E.doc)) return null;
     const L = clipLength(E.doc);
@@ -767,7 +874,9 @@ export async function editorView(item, { onExit }) {
     const out = [];
     out.push(h('div.section.sel-section',
       h('div.row', h('span.label.grow', L.kind === 'bubble' ? 'Speech bubble' : 'Text'), h('button.btn.small.danger', { on: { click: removeSel } }, '🗑 Delete')),
-      textBox(L.text, (v) => { L.text = v; E.changed(false); TL?.rebuild(); saveDraft(); })));
+      E.editing?.L === L
+        ? h('div.small.muted', 'Typing in the box on the picture. Select words to make them bold, italic, underlined or coloured with the bar above it. Esc or a click outside finishes.')
+        : h('div.edit-hint', h('button.btn.small.primary', { on: { click: () => startEdit(L) } }, '✎ Type in the box'), h('span.small.muted', 'or click the selected caption on the picture.'))));
     if (L.kind === 'bubble') {
       out.push(h('div.section', h('div.label', 'Bubble'),
         h('div.shape-btns', SHAPES.map(([id, ic, tip]) => h('button.icon-btn' + (L.shape === id ? '.on' : ''), { title: tip, on: { click: () => { L.shape = id; E.changed(); refreshSide(); } } }, ic))),
@@ -857,7 +966,7 @@ export async function editorView(item, { onExit }) {
   // ------------------------------------------------------------------ keys
   const onKey = (e) => {
     if (document.querySelector('.modal-back')) return;
-    const typing = e.target instanceof HTMLTextAreaElement || (e.target instanceof HTMLInputElement && e.target.type !== 'range' && e.target.type !== 'checkbox');
+    const typing = e.target instanceof HTMLTextAreaElement || e.target?.isContentEditable || (e.target instanceof HTMLInputElement && e.target.type !== 'range' && e.target.type !== 'checkbox');
     const mod = e.ctrlKey || e.metaKey;
     if (mod && e.key.toLowerCase() === 'z' && !typing) { e.preventDefault(); return e.shiftKey ? undoRedo(E.redo, E.undo) : undoRedo(E.undo, E.redo); }
     if (mod && e.key.toLowerCase() === 'y' && !typing) { e.preventDefault(); return undoRedo(E.redo, E.undo); }
@@ -870,11 +979,12 @@ export async function editorView(item, { onExit }) {
     else if (k === 'i' || k === 'I') isTimed(E.doc) && E.setTrimAt('a');
     else if (k === 'o' || k === 'O') isTimed(E.doc) && E.setTrimAt('b');
     else if (k === 's' || k === 'S') isTimed(E.doc) && addSubAtPlayhead();
-    else if (k === 't' || k === 'T') addText('text');
-    else if (k === 'b' || k === 'B') addText('bubble');
+    else if (k === 't' || k === 'T') { e.preventDefault(); addText('text'); } // (the key must not type into the new box)
+    else if (k === 'b' || k === 'B') { e.preventDefault(); addText('bubble'); }
     else if (k === 'c' || k === 'C') setMode(E.mode === 'crop' ? 'caption' : 'crop');
     else if (k === 'Delete' || k === 'Backspace') { if (E.sel) { e.preventDefault(); removeSel(); } }
     else if (k === 'Escape') { if (E.sel) E.select(null); else if (E.mode === 'crop') setMode('caption'); }
+    else if (k === 'Enter' || k === 'F2') { const L = E.selLayer(); if (L) { e.preventDefault(); startEdit(L); } }
     else if ((k === 'ArrowLeft' || k === 'ArrowRight') && isTimed(E.doc)) {
       e.preventDefault();
       const L = E.selLayer();
@@ -894,6 +1004,7 @@ export async function editorView(item, { onExit }) {
   return {
     el: root, E,
     destroy() {
+      endEdit();
       E.pause(); snap.flush(); saveDraft.flush();
       removeEventListener('keydown', onKey); ro.disconnect(); TL?.destroy(); compactMQ.removeEventListener?.('change', setCompact);
       src.close?.();

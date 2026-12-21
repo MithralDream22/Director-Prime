@@ -43,25 +43,27 @@ export const BAND_STYLES = [
 ];
 export const SHAPES = [['oval', '◯', 'Speech (oval)'], ['round', '▢', 'Speech (rounded)'], ['cloud', '☁', 'Thought cloud'], ['burst', '✸', 'Shout (burst)'], ['whisper', '◌', 'Whisper (dashed)'], ['rect', '▭', 'Caption box']];
 
-/** GIF presets from Clip Captioner. width 0 = original size. */
+/** GIF size presets (from Clip Captioner). width 0 = original size. The frame rate is set on its own, under the picture. */
 export const GIF_PRESETS = [
-  ['chat', 'Chat GIF — 480 px, 12 fps', { width: 480, fps: 12 }],
-  ['small', 'Small — 320 px, 10 fps', { width: 320, fps: 10 }],
-  ['smooth', 'Smooth — 480 px, 20 fps', { width: 480, fps: 20 }],
-  ['original', 'Original size — 15 fps', { width: 0, fps: 15 }],
+  ['small', 'Small — 320 px', { width: 320 }],
+  ['chat', 'Chat — 480 px', { width: 480 }],
+  ['large', 'Large — 640 px', { width: 640 }],
+  ['original', 'Original size', { width: 0 }],
 ];
+export const FPS_CHOICES = [6, 8, 10, 12, 15, 20, 24, 25, 30, 50];
+export const SPEED_CHOICES = [25, 50, 75, 100, 125, 150, 200, 300, 400];
 export const GIF_DITHERS = [['fs', 'Smooth dither', 'One palette for the whole GIF with error-diffusion dither. Good default, small files.'], ['perframe', 'Palette per frame', 'A fresh palette for every frame. Best for clips whose colours change a lot; bigger files.'], ['bayer', 'Pattern dither', 'Ordered (cross-hatch) dither. Compresses well.'], ['none', 'No dither', 'Flat colours with visible banding. Smallest files for cartoons and screen recordings.']];
 
 export function newDoc(src) {
   const d = {
     v: 1, src: { w: src.w, h: src.h, kind: src.kind, duration: src.duration || 0, fps: src.fps || 0 },
     rot: 0, flipH: false, crop: null, aspect: 'free',
-    trim: { a: 0, b: src.duration || 0 },
+    trim: { a: 0, b: src.duration || 0 }, speed: 1,
     band: { top: 0, bottom: 0, left: 0, right: 0, color: '#ffffff', style: 'none' },
     layers: [],
     subs: { items: [], x: 0.5, y: 0.94, w: 0.9, style: styleFrom('subtitle') },
     out: {
-      gif: { preset: 'chat', width: 480, fps: 12, dither: 'fs', colors: 256, loop: 0, encoder: 'builtin' },
+      gif: { preset: 'chat', width: 480, fps: 12, dither: 'fs', colors: 256, loop: 0, encoder: 'builtin', lossy: 0, lossyLevel: 40 },
       video: { format: 'mp4', width: 0, audio: true, quality: 'high', srt: false },
       image: { format: 'png', quality: 0.92, width: 0 },
       kind: src.kind === 'image' ? 'image' : 'gif',
@@ -80,6 +82,7 @@ export function normDoc(d, src) {
   out.out = { ...n.out, ...d.out, gif: { ...n.out.gif, ...d.out?.gif }, video: { ...n.out.video, ...d.out?.video }, image: { ...n.out.image, ...d.out?.image } };
   out.trim = { a: clamp(d.trim?.a ?? 0, 0, out.src.duration || 0), b: clamp(d.trim?.b ?? out.src.duration, 0, out.src.duration || 0) };
   if (out.trim.b <= out.trim.a) out.trim = { a: 0, b: out.src.duration };
+  out.speed = clamp(Number(d.speed) || 1, 0.1, 10);
   out.layers = (d.layers || []).map((L) => ({ ...newLayer('text'), ...L, style: { ...BASE_STYLE, ...L.style } }));
   return out;
 }
@@ -116,6 +119,8 @@ export function outSize(doc, width, maxSide = 0, even = false) {
   return { w, h, k: w / F.W };
 }
 export const clipLength = (doc) => Math.max(0, (doc.trim.b || 0) - (doc.trim.a || 0));
+/** How long the exported clip plays, after the speed change. */
+export const outLength = (doc) => clipLength(doc) / (doc.speed || 1);
 export const isTimed = (doc) => doc.src.kind !== 'image';
 
 /** Where a docked layer sits: the middle of its band, as wide as the band. */
@@ -154,7 +159,7 @@ export const activeAt = (L, t) => (L.a == null || t >= L.a - 1e-6) && (L.b == nu
 /**
  * Draws one output frame at scale 1 frame pixels (scale the context first for other sizes).
  * picture(ctx, w, h) draws the whole source, upright, at w × h (an image, a video frame…).
- * t: time in the output (0 = trim start). opts.skip: layer id not to draw (being edited); opts.noText.
+ * t: clip time (0 = trim start). opts.skip: layer id not to draw; opts.ghost: layer id drawn without its letters; opts.noText.
  */
 export function renderFrame(ctx, doc, picture, t = 0, opts = {}) {
   const F = frameOf(doc);
@@ -181,8 +186,9 @@ export function drawPicture(ctx, doc, picture, F = frameOf(doc)) {
 export function drawOverlays(ctx, doc, t, F = frameOf(doc), opts = {}) {
   for (const L of doc.layers) {
     if (L.hidden || L.id === opts.skip || !activeAt(L, t)) continue;
-    if (L.kind === 'bubble') drawGroup(ctx, bubbleGroup(L, F));
-    else { const P = placeLayer(doc, L, F); drawText(ctx, L.text, P.S, P.x, P.y, P.maxW, P.docked ? 0 : L.rot); }
+    const ghost = L.id === opts.ghost; // being typed into on the picture: everything but the letters
+    if (L.kind === 'bubble') drawGroup(ctx, bubbleGroup(L, F), ghost ? { skipText: L.id } : {});
+    else { const P = placeLayer(doc, L, F); drawText(ctx, L.text, ghost ? { ...P.S, ghost: true } : P.S, P.x, P.y, P.maxW, P.docked ? 0 : L.rot); }
   }
   const sub = activeSub(doc, t);
   if (sub && !opts.noSubs) {
