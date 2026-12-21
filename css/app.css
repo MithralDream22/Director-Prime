@@ -157,6 +157,8 @@ details > summary { list-style-position: inside; }
 .float-bar .fb.danger { color: var(--danger); }
 .float-bar .fb-title { padding: 0 8px; font-weight: 700; font-size: 12.5px; }
 .float-bar .fb-val { padding: 0 6px; font-size: 12px; color: var(--muted); }
+.float-bar .fb-size { display: inline-flex; align-items: center; gap: 2px; font-size: 11.5px; color: var(--muted); }
+.float-bar .fb-num { width: 52px; height: 28px; border: 1px solid var(--line); border-radius: 6px; background: var(--field); text-align: right; padding: 0 4px; font-size: 12.5px; }
 .float-bar .fb-sep { width: 1px; height: 20px; background: var(--line); margin: 0 4px; }
 .float-bar .float-select { width: auto; min-height: 30px; padding: 2px 6px; font-size: 12.5px; background: var(--accent); color: var(--on-accent); border: 0; font-weight: 700; }
 .chips { position: absolute; left: 10px; bottom: 10px; display: flex; gap: 6px; z-index: 4; flex-wrap: wrap; max-width: calc(100% - 200px); }
@@ -292,7 +294,7 @@ textarea.layer-text { font-size: 15px; min-height: 52px; resize: none; }
 .tl-playhead::before { content: ''; position: absolute; top: -4px; left: -5px; border: 6px solid transparent; border-top-color: #fff; }
 
 /* ---------------------------------------------------------------- typing inside a text box (GIMP-style) */
-.inline-edit { position: absolute; z-index: 7; transform-origin: 50% 50%; outline: 1.5px dashed var(--accent); outline-offset: 0; white-space: pre-wrap; overflow-wrap: anywhere; cursor: text; caret-color: var(--accent); background: transparent; paint-order: stroke fill; -webkit-user-select: text; user-select: text; touch-action: manipulation; }
+.inline-edit { box-sizing: border-box; position: absolute; z-index: 7; transform-origin: 50% 50%; outline: 1.5px dashed var(--accent); outline-offset: 0; white-space: pre-wrap; overflow-wrap: anywhere; cursor: text; caret-color: var(--accent); background: transparent; paint-order: stroke fill; -webkit-user-select: text; user-select: text; touch-action: manipulation; }
 .inline-edit:focus { outline-style: solid; }
 .inline-edit::selection, .inline-edit *::selection { background: color-mix(in srgb, var(--accent) 45%, transparent); }
 .edit-hint { display: flex; gap: 8px; align-items: center; }

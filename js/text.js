@@ -89,6 +89,9 @@ export function layoutText(src, S, maxW = null) {
   return { lines, w, h: lines.length * lh, lh };
 }
 
+/** Inner margin of a text box. */
+export const textPad = (S) => (S.bg ? S.px * (S.bgPad ?? 0.35) : S.px * 0.1);
+
 /** Widest word (to know how narrow a box can get). */
 export function longestWord(src, S) {
   let best = 0;
@@ -103,16 +106,21 @@ export function longestWord(src, S) {
  * Returns the box {x, y, w, h, rot} in the same coordinates (centre, size of the background box).
  */
 export function drawText(ctx, src, S, x, y, maxW = null, rot = 0, { measureOnly = false } = {}) {
+  const pad = textPad(S);
+  // a text box of a set size (S.boxW, and S.boxH or auto height), like GIMP's: the text wraps inside it,
+  // starts at its top and is cut off at its bottom
+  const fixed = S.boxW > 0;
+  if (fixed) maxW = Math.max(S.px * 0.5, S.boxW - pad * 2);
   const L = layoutText(src, S, maxW);
-  const pad = S.bg ? S.px * (S.bgPad ?? 0.35) : S.px * 0.1;
-  const boxW = (S.align === 'justify' && maxW ? maxW : maxW && S.boxFull ? maxW : L.w) + pad * 2;
-  const boxH = L.h + pad * 2;
+  const boxW = fixed ? S.boxW : (S.align === 'justify' && maxW ? maxW : maxW && S.boxFull ? maxW : L.w) + pad * 2;
+  const boxH = fixed && S.boxH > 0 ? S.boxH : L.h + pad * 2;
   const cy = S.anchor === 'bottom' ? y - boxH / 2 : y;
-  const box = { x, y: cy, w: boxW, h: boxH, rot, L };
+  const box = { x, y: cy, w: boxW, h: boxH, rot, L, overflow: L.h + pad * 2 > boxH + 0.5 };
   if (measureOnly || !String(src ?? '').trim()) return box;
   ctx.save();
   ctx.translate(x, cy);
   if (rot) ctx.rotate((rot * Math.PI) / 180);
+  if (box.overflow) { ctx.beginPath(); ctx.rect(-boxW / 2, -boxH / 2, boxW, boxH); ctx.clip(); }
   ctx.globalAlpha *= S.opacity ?? 1;
   if (S.bg) {
     ctx.save();

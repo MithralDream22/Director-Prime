@@ -6,9 +6,9 @@
 import { h, clamp, debounce, toast, seg, select, slider, switchEl, colorField, numField, modal, confirm, clone, makeCanvas } from './util.js';
 import {
   ASPECTS, aspectValue, TEXT_STYLES, BAND_STYLES, SHAPES, newDoc, normDoc, newLayer, newSub, styleFrom, rotated, cropOf, frameOf,
-  renderFrame, drawPicture, placeLayer, activeAt, bubbleGroup, activeSub, resolveStyle, paletteOf, contrastText, clipLength, isTimed, dockBox,
+  renderFrame, drawPicture, placeLayer, undock, activeAt, bubbleGroup, activeSub, resolveStyle, paletteOf, contrastText, clipLength, isTimed, dockBox,
 } from './doc.js';
-import { drawText, FONTS, plainText } from './text.js';
+import { drawText, FONTS, plainText, textPad } from './text.js';
 import { markupToHtml, htmlToMarkup, caretTo } from './inlinetext.js';
 import { body as bubbleBody, tailTip, fontOf as bubbleFont } from './bubbles.js';
 import { openSource } from './media.js';
@@ -209,6 +209,10 @@ export async function editorView(item, { onExit }) {
         ctx.save(); ctx.translate(B.x, B.y); ctx.rotate((B.rot || 0) * Math.PI / 180);
         ctx.strokeStyle = sel ? accent() : 'rgba(255,255,255,.35)'; ctx.lineWidth = 1.5 * lw; ctx.setLineDash(on ? [] : [6 * lw, 4 * lw]);
         ctx.strokeRect(-B.w / 2, -B.h / 2, B.w, B.h);
+        if (B.overflow && !E.editing) { // text cut off at the bottom of the box (as in GIMP): a red edge shows it
+          ctx.setLineDash([]); ctx.strokeStyle = '#ff4d5e'; ctx.lineWidth = 3 * lw;
+          ctx.beginPath(); ctx.moveTo(-B.w / 2, B.h / 2); ctx.lineTo(B.w / 2, B.h / 2); ctx.stroke();
+        }
         ctx.restore();
         if (sel) drawHandles(L, B, F);
       }
@@ -219,6 +223,12 @@ export async function editorView(item, { onExit }) {
       const B = drawText(null, sub?.text || 'Subtitle', S, E.doc.subs.x * F.W, E.doc.subs.y * F.H, E.doc.subs.w * F.W, 0, { measureOnly: true });
       ctx.save(); ctx.strokeStyle = accent(); ctx.lineWidth = 1.2 * lw; ctx.setLineDash([5 * lw, 4 * lw]);
       ctx.strokeRect(B.x - E.doc.subs.w * F.W / 2, B.y - B.h / 2, E.doc.subs.w * F.W, B.h);
+      ctx.restore();
+    }
+    // snapping guides while dragging
+    if (E.guides?.length) {
+      ctx.save(); ctx.strokeStyle = '#ff5ccf'; ctx.lineWidth = lw; ctx.setLineDash([5 * lw, 3 * lw]);
+      for (const g of E.guides) { ctx.beginPath(); if (g.x != null) { ctx.moveTo(g.x, 0); ctx.lineTo(g.x, F.H); } else { ctx.moveTo(0, g.y); ctx.lineTo(F.W, g.y); } ctx.stroke(); }
       ctx.restore();
     }
     // band outlines (faint) so empty bands are visible
@@ -239,9 +249,10 @@ export async function editorView(item, { onExit }) {
     }
     const P = placeLayer(E.doc, L, F);
     const m = drawText(null, L.text || ' ', P.S, P.x, P.y, P.maxW, P.docked ? 0 : L.rot, { measureOnly: true });
-    return { x: m.x, y: m.y, w: Math.max(P.maxW || 0, m.w), h: Math.max(m.h, P.S.px), rot: P.docked ? 0 : L.rot, P };
+    return { x: m.x, y: m.y, w: Math.max(m.w, P.S.px * 0.5), h: Math.max(m.h, P.S.px), rot: P.docked ? 0 : L.rot, P, overflow: m.overflow };
   }
   const HS = () => 7 / E.view.k;
+  const BOX_HANDLES = [['nw', -1, -1], ['n', 0, -1], ['ne', 1, -1], ['e', 1, 0], ['se', 1, 1], ['s', 0, 1], ['sw', -1, 1], ['w', -1, 0]];
   function handlesOf(L, B) {
     const out = [];
     const rot = (B.rot || 0) * Math.PI / 180, c = Math.cos(rot), s = Math.sin(rot);
@@ -252,8 +263,8 @@ export async function editorView(item, { onExit }) {
       return out;
     }
     if (L.dock) return out;
-    out.push({ id: 'w-l', ...at(-B.w / 2, 0) }, { id: 'w-r', ...at(B.w / 2, 0) });
-    out.push({ id: 'size', ...at(B.w / 2, B.h / 2) });
+    // the box's corners and sides set its size (the text wraps inside it); the knob turns it
+    for (const [id, sx, sy] of BOX_HANDLES) out.push({ id, sx, sy, ...at((sx * B.w) / 2, (sy * B.h) / 2) });
     out.push({ id: 'rot', ...at(0, -B.h / 2 - 26 / E.view.k) });
     return out;
   }
@@ -339,7 +350,7 @@ export async function editorView(item, { onExit }) {
       const wasSel = E.sel === hit.L.id;
       E.select(hit.L.id);
       const L = hit.L, F = frameOf(E.doc);
-      const start = { p, x: L.x, y: L.y, w: L.w, rot: L.rot, size: L.style.size, tail: { ...L.tail }, B: hit.B, sx: e.clientX, sy: e.clientY };
+      const start = { p, x: L.x, y: L.y, w: L.w, h: L.h, rot: L.rot, size: L.style.size, tail: { ...L.tail }, B: hit.B, sx: e.clientX, sy: e.clientY };
       gesture = { kind: 'layer', part: hit.part, L, start, F, wasSel, moved: false };
       return;
     }
@@ -381,6 +392,7 @@ export async function editorView(item, { onExit }) {
     if (!gesture) return;
     if (gesture.kind === 'pinch' && pointers.size) { gesture = null; return; }
     const g = gesture; gesture = null;
+    if (E.guides?.length) { E.guides = []; redraw(); }
     // a click on a caption that was already selected: type in it, with the caret where it was clicked
     if (g.kind === 'layer' && g.part === 'move' && !g.moved && g.wasSel && e.type === 'pointerup') { startEdit(g.L, { x: e.clientX, y: e.clientY }); return; }
     if (g.kind === 'layer' && !g.moved) { placeFloat(); return; }
@@ -394,7 +406,7 @@ export async function editorView(item, { onExit }) {
     const p = toFrame(e);
     let c = 'default';
     if (E.mode === 'crop') { const ch = cropHit(p); c = ch ? ({ n: 'ns-resize', s: 'ns-resize', e: 'ew-resize', w: 'ew-resize', nw: 'nwse-resize', se: 'nwse-resize', ne: 'nesw-resize', sw: 'nesw-resize', move: 'move' })[ch] : 'crosshair'; }
-    else { const hit = hitLayer(p); if (hit) c = { move: 'move', 'w-l': 'ew-resize', 'w-r': 'ew-resize', size: 'nwse-resize', rot: 'grab', tail: 'pointer' }[hit.part] || 'move'; else if (hitSubs(p)) c = 'ns-resize'; }
+    else { const hit = hitLayer(p); if (hit) c = { move: 'move', n: 'ns-resize', s: 'ns-resize', e: 'ew-resize', w: 'ew-resize', nw: 'nwse-resize', se: 'nwse-resize', ne: 'nesw-resize', sw: 'nesw-resize', size: 'nwse-resize', rot: 'grab', tail: 'pointer' }[hit.part] || 'move'; else if (hitSubs(p)) c = 'ns-resize'; }
     cv.style.cursor = c;
   }
 
@@ -404,23 +416,43 @@ export async function editorView(item, { onExit }) {
       if (Math.hypot(e.clientX - start.sx, e.clientY - start.sy) < 4) return; // still a click (a click into the box types)
       gesture.moved = true;
       if (L.dock && part === 'move') { // pulling a docked caption out of its band makes it free
-        const P = placeLayer(E.doc, L, F);
-        L.x = P.x / F.W; L.y = P.y / F.H; L.w = P.maxW / F.W; L.style.size = P.S.px / F.short; L.dock = null;
-        Object.assign(start, { x: L.x, y: L.y, w: L.w, size: L.style.size });
+        undock(E.doc, L, F);
+        Object.assign(start, { x: L.x, y: L.y, w: L.w, h: L.h, size: L.style.size, B: layerBox(L, F) });
         refreshSide();
       }
     }
     const dx = p.x - start.p.x, dy = p.y - start.p.y;
+    E.guides = [];
     if (part === 'move') {
-      let x = start.x + dx / F.W, y = start.y + dy / F.H;
-      // snap to the centre lines
-      if (!e.altKey) { if (Math.abs(x - 0.5) * F.W < 8 / E.view.k) x = 0.5; if (Math.abs(y - 0.5) * F.H < 8 / E.view.k) y = 0.5; }
-      L.x = x; L.y = y;
-      if (L.kind === 'bubble' && L.tail) { L.tail.x = start.tail.x + dx / F.W; L.tail.y = start.tail.y + dy / F.H; }
-    } else if (part === 'w-l' || part === 'w-r') {
-      const r = -(start.B.rot || 0) * Math.PI / 180, lx = dx * Math.cos(r) - dy * Math.sin(r);
-      const w0 = (start.w || start.B.w / F.W) * F.W;
-      L.w = clamp((w0 + (part === 'w-r' ? lx : -lx) * 2) / F.W, 0.05, 3);
+      // the box's edges and centre snap to the frame's edges, a small margin inside them, the picture's edges and the centre
+      let cx = start.B.x + dx, cy = start.B.y + dy;
+      if (!e.altKey) {
+        const ext = aabb(start.B);
+        const sx = snap1(cx, ext.hw, snapLines(F, 'x')), sy = snap1(cy, ext.hh, snapLines(F, 'y'));
+        if (sx) { cx += sx.d; E.guides.push({ x: sx.at }); }
+        if (sy) { cy += sy.d; E.guides.push({ y: sy.at }); }
+      }
+      const ddx = cx - start.B.x, ddy = cy - start.B.y;
+      L.x = start.x + ddx / F.W; L.y = start.y + ddy / F.H;
+      if (L.kind === 'bubble' && L.tail) { L.tail.x = start.tail.x + ddx / F.W; L.tail.y = start.tail.y + ddy / F.H; }
+    } else if (BOX_HANDLES.some((hd) => hd[0] === part)) {
+      const [, hx, hy] = BOX_HANDLES.find((hd) => hd[0] === part);
+      const r = (start.B.rot || 0) * Math.PI / 180, c = Math.cos(r), sn = Math.sin(r);
+      let lx = dx * c + dy * sn, ly = -dx * sn + dy * c; // pointer movement in the box's own directions
+      const S = start.B.P.S, minW = S.px * 1.2 + 2 * textPad(S), minH = S.px * (S.lineH || 1.15) + 2 * textPad(S);
+      // snap the moving edges (unturned boxes)
+      if (!e.altKey && !r) {
+        if (hx) { const edge = start.B.x + (hx * start.B.w) / 2 + lx, sx = snap1(edge, 0, snapLines(F, 'x')); if (sx) { lx += sx.d; E.guides.push({ x: sx.at }); } }
+        if (hy) { const edge = start.B.y + (hy * start.B.h) / 2 + ly, sy = snap1(edge, 0, snapLines(F, 'y')); if (sy) { ly += sy.d; E.guides.push({ y: sy.at }); } }
+      }
+      const w = hx ? Math.max(minW, start.B.w + hx * lx) : start.B.w, hh = hy ? Math.max(minH, start.B.h + hy * ly) : start.B.h;
+      // the opposite side stays where it was
+      const ox = (hx * (w - start.B.w)) / 2, oy = (hy * (hh - start.B.h)) / 2;
+      const ncx = start.B.x + ox * c - oy * sn, ncy = start.B.y + ox * sn + oy * c;
+      if (e.shiftKey && hx && hy) L.style.size = clamp(start.size * (w / start.B.w), 0.005, 0.8); // Shift + corner: the text grows with the box
+      L.x = ncx / F.W; L.y = ncy / F.H;
+      L.w = w / F.W;
+      L.h = hy ? hh / F.H : start.h;
     } else if (part === 'size') {
       const d0 = Math.hypot(start.p.x - start.B.x, start.p.y - start.B.y), d1 = Math.hypot(p.x - start.B.x, p.y - start.B.y);
       const k = d1 / Math.max(1, d0);
@@ -432,6 +464,25 @@ export async function editorView(item, { onExit }) {
       L.rot = ((a + 540) % 360) - 180;
     } else if (part === 'tail') { L.tail.x = p.x / F.W; L.tail.y = p.y / F.H; }
     E.changed(false);
+  }
+
+  /** Half extents of a (turned) box, upright. */
+  function aabb(B) { const r = (B.rot || 0) * Math.PI / 180, c = Math.abs(Math.cos(r)), sn = Math.abs(Math.sin(r)); return { hw: (B.w * c + B.h * sn) / 2, hh: (B.w * sn + B.h * c) / 2 }; }
+  /** Lines things snap to, along x or y: frame edges, a small margin inside them, the picture's edges and margins, the centre. */
+  function snapLines(F, axis) {
+    const size = axis === 'x' ? F.W : F.H, m = Math.round(F.short * 0.035);
+    const p0 = axis === 'x' ? F.pic.x : F.pic.y, p1 = p0 + (axis === 'x' ? F.pic.w : F.pic.h);
+    return [...new Set([0, m, size / 2, size - m, size, p0, p0 + m, p1 - m, p1, (p0 + p1) / 2])];
+  }
+  /** Snap a centre c with half extent hw (0 for one edge): the nearest of its edges/centre to a line, or null. */
+  function snap1(c, hw, lines) {
+    const tol = 7 / E.view.k;
+    let best = null;
+    for (const at of lines) for (const off of hw ? [-hw, 0, hw] : [0]) {
+      const d = at - (c + off);
+      if (Math.abs(d) <= tol && (!best || Math.abs(d) < Math.abs(best.d))) best = { d, at };
+    }
+    return best;
   }
 
   // crop dragging
@@ -530,8 +581,16 @@ export async function editorView(item, { onExit }) {
       for (const [a, ic] of [['left', '⇤'], ['center', '≡'], ['right', '⇥']]) items.push(fb(ic, 'Align ' + a, () => { L.style.align = a; E.changed(); buildFloat(); }, L.style.align === a));
     } else for (const [id, ic, tip] of SHAPES) items.push(fb(ic, tip, () => { L.shape = id; E.changed(); buildFloat(); }, L.shape === id));
     items.push(h('span.fb-sep'));
-    items.push(fb('−', 'Smaller', () => { L.style.size = Math.max(0.01, L.style.size / 1.12); E.changed(); refreshSideValues(); }));
-    items.push(fb('+', 'Bigger', () => { L.style.size = Math.min(0.6, L.style.size * 1.12); E.changed(); refreshSideValues(); }));
+    {
+      const short = frameOf(E.doc).short;
+      const num = h('input.fb-num', { type: 'number', min: 2, max: 2000, step: 1, value: Math.round(L.style.size * short), title: 'Font size (px)' });
+      const setPx = (v) => { L.style.size = clamp(v, 2, 2000) / short; num.value = Math.round(L.style.size * short); E.changed(); refreshSideValues(); };
+      num.addEventListener('change', () => setPx(Number(num.value) || 12));
+      num.addEventListener('keydown', (e) => { e.stopPropagation(); if (e.key === 'Enter') { setPx(Number(num.value) || 12); if (E.editing) E.editing.el.focus(); } });
+      items.push(fb('−', 'Smaller', () => setPx(Math.round(L.style.size * short) - Math.max(1, Math.round(L.style.size * short * 0.1)))));
+      items.push(h('label.fb-size', num, h('span', 'px')));
+      items.push(fb('+', 'Bigger', () => setPx(Math.round(L.style.size * short) + Math.max(1, Math.round(L.style.size * short * 0.1)))));
+    }
     items.push(h('span.fb-sep'));
     if (!editing) items.push(fb('✎', 'Type in the box (click it again, or double-click)', () => focusText()));
     else items.push(fb('✓', 'Done typing (Esc)', () => endEdit()));
@@ -554,9 +613,12 @@ export async function editorView(item, { onExit }) {
       if (free && !patch.x) { L.dock = free; L.style = styleFrom((BAND_STYLES.find((b) => b[0] === E.doc.band.style) || [])[3] || 'clean', { color: contrastText(E.doc.band.color) }); }
       else if (!patch.y) {
         // inside the picture, top first, then bottom (meme style)
-        const topY = (F.pic.y + F.pic.h * 0.12) / F.H, botY = (F.pic.y + F.pic.h * 0.88) / F.H;
-        L.y = E.doc.layers.some((l) => !l.dock && Math.abs(l.y - topY) < 0.08) ? botY : topY;
-        L.w = Math.min(0.92, (F.pic.w / F.W) * 0.92);
+        // the box sits the snapping margin away from the picture's top (or bottom) edge
+        const m = Math.round(F.short * 0.035);
+        L.w = (F.pic.w - 2 * m) / F.W; L.x = (F.pic.x + F.pic.w / 2) / F.W;
+        const bh = layerBox(L, F).h;
+        const topY = (F.pic.y + m + bh / 2) / F.H, botY = (F.pic.y + F.pic.h - m - bh / 2) / F.H;
+        L.y = E.doc.layers.some((l) => !l.dock && l.y < 0.5 && (F.pic.y + F.pic.h / 2) / F.H > l.y) ? botY : topY;
       }
     }
     if (isTimed(E.doc) && E.timedNew) { L.a = E.t; L.b = Math.min(clipLength(E.doc), E.t + 2); }
@@ -571,7 +633,7 @@ export async function editorView(item, { onExit }) {
     endEdit();
     const L = E.selLayer(); if (!L) return;
     const c = clone(L); c.id = 'ly' + Math.random().toString(36).slice(2, 9); c.dock = null;
-    if (L.dock) { const F = frameOf(E.doc), P = placeLayer(E.doc, L, F); c.x = P.x / F.W; c.y = P.y / F.H; c.w = P.maxW / F.W; }
+    if (L.dock) undock(E.doc, c);
     c.x += 0.03; c.y += 0.03;
     if (c.tail) { c.tail.x += 0.03; c.tail.y += 0.03; }
     E.doc.layers.push(c); E.select(c.id); E.changed();
@@ -607,21 +669,23 @@ export async function editorView(item, { onExit }) {
       const b = bubbleGroup(L, F).bubbles[0], bd = bubbleBody(b), c = toScreen({ x: b.x, y: b.y });
       Object.assign(st, {
         left: c.x + 'px', top: c.y + 'px', transform: 'translate(-50%, -50%)', font: bubbleFont({ ...b, size: b.size * k }),
-        lineHeight: b.size * 1.16 * k + 'px', width: (bd.L.w + b.size * 0.7) * k + 'px', padding: '0', whiteSpace: 'pre-wrap',
+        lineHeight: b.size * 1.16 * k + 'px', width: (bd.L.w + b.size * 0.7) * k + 'px', maxWidth: 'none', height: 'auto', padding: '0', whiteSpace: 'pre-wrap',
         textAlign: 'center', color: b.color, webkitTextStroke: '', textShadow: '', letterSpacing: '', opacity: '',
       });
       return;
     }
     const P = placeLayer(E.doc, L, F), S = P.S, rot = P.docked ? 0 : L.rot || 0;
     const B = drawText(null, L.text || ' ', S, P.x, P.y, P.maxW, rot, { measureOnly: true });
-    const pad = S.bg ? S.px * (S.bgPad ?? 0.35) : S.px * 0.1, c = toScreen({ x: B.x, y: B.y }), px = S.px * k;
+    const pad = textPad(S), c = toScreen({ x: B.x, y: B.y }), px = S.px * k;
+    const fixed = S.boxW > 0, wrapW = P.maxW ? P.maxW + pad * 2 : 0; // (docked captions wrap at their band)
     Object.assign(st, {
       left: c.x + 'px', top: c.y + 'px', transform: `translate(-50%, -50%) rotate(${rot}deg)`,
       font: `${S.italic ? 'italic ' : ''}${S.bold ? 700 : 400} ${px}px "${S.font}", "Barlow", sans-serif`,
       lineHeight: px * (S.lineH || 1.15) + 'px', letterSpacing: (S.letter || 0) * px + 'px', padding: pad * k + 'px',
-      // wraps where the canvas wraps (at maxW), and hugs the text like the canvas box does
-      width: P.maxW && (S.align === 'justify' || S.boxFull) ? (P.maxW + pad * 2) * k + 'px' : 'max-content',
-      maxWidth: P.maxW ? (P.maxW + pad * 2) * k + 'px' : 'none', whiteSpace: P.maxW ? 'pre-wrap' : 'pre', minWidth: px * 0.6 + 'px',
+      // a set box: exactly its size, text from the top; otherwise it hugs the text like the canvas does
+      width: fixed ? S.boxW * k + 'px' : wrapW && (S.align === 'justify' || S.boxFull) ? wrapW * k + 'px' : 'max-content',
+      maxWidth: fixed ? 'none' : wrapW ? wrapW * k + 'px' : 'none', height: fixed && S.boxH > 0 ? S.boxH * k + 'px' : 'auto',
+      whiteSpace: fixed || wrapW ? 'pre-wrap' : 'pre', minWidth: px * 0.6 + 'px',
       textAlign: S.align === 'justify' ? 'justify' : S.align || 'center', color: S.color, opacity: S.opacity ?? 1,
       webkitTextStroke: S.stroke && S.strokeW > 0 ? `${S.strokeW * px * 2}px ${S.stroke}` : '',
       textShadow: S.shadow ? `${px * 0.05}px ${px * 0.07}px ${px * 0.18}px ${S.shadowColor || 'rgba(0,0,0,.65)'}` : '',
@@ -639,7 +703,12 @@ export async function editorView(item, { onExit }) {
     el.innerHTML = markupToHtml(L.text);
     stageEl.append(el);
     E.editing = { L, el, keep: false };
-    const sync = () => { L.text = htmlToMarkup(el, baseOf(L)); redraw(); TL?.rebuild(); saveDraft(); placeFloat(); };
+    const sync = () => {
+      // like GIMP, a box that grows with its text grows downwards: its top stays put
+      const F = frameOf(E.doc), grows = L.kind !== 'bubble' && !L.dock && !L.h, h0 = grows ? layerBox(L, F).h : 0;
+      L.text = htmlToMarkup(el, baseOf(L));
+      if (grows) { const dh = layerBox(L, F).h - h0, r = (L.rot || 0) * Math.PI / 180; L.x += (-Math.sin(r) * dh) / 2 / F.W; L.y += (Math.cos(r) * dh) / 2 / F.H; placeEditor(); }
+      redraw(); TL?.rebuild(); saveDraft(); placeFloat(); };
     el.addEventListener('input', sync);
     el.addEventListener('keydown', (e) => {
       e.stopPropagation(); // the editor's keys are its own (Space, Delete, T…)
@@ -828,12 +897,16 @@ export async function editorView(item, { onExit }) {
     const ch = (done = true) => { onChange(done); };
     const out = [];
     if (!bubble) out.push(h('div.chip-row', TEXT_STYLES.map(([id, l]) => h('button.chip', { on: { click: () => { Object.assign(S, styleFrom(id), { align: S.align }); ch(); refreshList?.(); } } }, l))));
-    const sizeS = slider('Size', 1, 40, 0.1, +(S.size * 100).toFixed(1), (v, d) => { S.size = v / 100; ch(d); }, (v) => v.toFixed(1) + '%');
-    valueRefreshers.push(() => { const r = sizeS.querySelector('input'); r.value = S.size * 100; sizeS.querySelector('.val').textContent = (S.size * 100).toFixed(1) + '%'; });
+    // font size in pixels of the picture (it scales with the export's width, like everything else)
+    const short = frameOf(E.doc).short, pxOf = () => Math.max(1, Math.round(S.size * short));
+    const sizeS = slider('Size', 4, Math.max(40, Math.round(short * 0.4)), 1, pxOf(), (v, d) => { S.size = v / short; ch(d); sizeN.querySelector('input').value = v; }, () => '');
+    const sizeN = numField('', pxOf(), (v) => { S.size = v / short; ch(); refreshSize(); }, { min: 2, max: 2000, step: 1, unit: 'px', title: 'Font size in pixels of the picture' });
+    const refreshSize = () => { sizeS.querySelector('input').value = pxOf(); sizeN.querySelector('input').value = pxOf(); };
+    valueRefreshers.push(refreshSize);
     out.push(h('div.row', select(FONTS, S.font, (v) => { S.font = v; ch(); }, 'Font'),
       h('button.btn.small' + (S.bold ? '.on' : ''), { title: 'Bold', on: { click: (e) => { S.bold = !S.bold; e.currentTarget.classList.toggle('on', S.bold); ch(); } } }, h('b', 'B')),
       h('button.btn.small' + (S.italic ? '.on' : ''), { title: 'Italic', on: { click: (e) => { S.italic = !S.italic; e.currentTarget.classList.toggle('on', S.italic); ch(); } } }, h('i', 'I'))));
-    out.push(sizeS);
+    out.push(h('div.row', sizeS, sizeN));
     out.push(h('div.row', h('span.small.muted', 'Text'), swatchRow(S.color, (c, d = true) => { S.color = c; ch(d); if (d) refreshList?.(); })));
     if (!bubble) {
       out.push(h('div.row.wrap', switchEl('Outline', !!S.stroke, (v) => { S.stroke = v ? (S.stroke || '#000000') : null; if (v && !S.strokeW) S.strokeW = 0.08; ch(); refreshList?.(); }),
@@ -870,6 +943,18 @@ export async function editorView(item, { onExit }) {
         h('span.small.muted', 'to'), tf('b'), h('button.btn.small', { title: 'To the playhead', on: { click: () => { obj.b = Math.max(E.t, (obj.a ?? 0) + 0.05); if (obj.a == null) obj.a = 0; E.changed(); refreshSide(); } } }, '⌖')));
   }
 
+  /** Box size in picture pixels, like GIMP's text box: set it, or let it follow the text. */
+  function boxSizeRow(L, F) {
+    const B = layerBox(L, F);
+    const wF = numField('Box', Math.round(B.w), (v) => { L.w = Math.max(8, v) / F.W; E.changed(); refreshSide(); }, { min: 8, max: 20000, unit: '×', title: 'Width of the text box (px). The text wraps inside it.' });
+    const hF = numField('', L.h ? Math.round(B.h) : 0, (v) => { L.h = v > 0 ? Math.max(8, v) / F.H : null; if (L.h && !L.w) L.w = B.w / F.W; E.changed(); refreshSide(); }, { min: 0, max: 20000, unit: 'px', title: 'Height of the text box (px); 0 = as tall as the text. Text that does not fit is cut off.' });
+    valueRefreshers.push(() => { const b = layerBox(L, F); wF.querySelector('input').value = Math.round(b.w); hF.querySelector('input').value = L.h ? Math.round(b.h) : 0; });
+    return h('div.col', { style: { gap: '4px' } },
+      h('div.row.wrap', wF, hF,
+        h('button.btn.small', { title: 'Make the box follow the text again (no wrapping)', on: { click: () => { L.w = null; L.h = null; E.changed(); refreshSide(); } } }, '↺ Fit to text'),
+        L.h ? h('button.btn.small', { title: 'Keep the width, let the height follow the text', on: { click: () => { L.h = null; E.changed(); refreshSide(); } } }, 'Auto height') : null),
+      h('div.small.muted', L.w ? 'Drag the box\'s corners and sides to resize it; the text wraps inside. Shift + corner also scales the text. Alt: no snapping.' : 'The box follows the text. Drag a corner or side to give it a set size.'));
+  }
   function layerPanel(L) {
     const out = [];
     out.push(h('div.section.sel-section',
@@ -888,13 +973,13 @@ export async function editorView(item, { onExit }) {
       const bands = ['top', 'bottom', 'left', 'right'].filter((d) => F.band[d]);
       out.push(h('div.section', h('div.label', 'Place'),
         bands.length ? h('div.row.wrap', h('span.small.muted', 'In band'), seg([['', 'Free'], ...bands.map((d) => [d, d[0].toUpperCase() + d.slice(1)])], L.dock || '', (v) => {
-          if (!v && L.dock) { const P = placeLayer(E.doc, L, F); L.x = P.x / F.W; L.y = P.y / F.H; L.w = P.maxW / F.W; }
+          if (!v && L.dock) undock(E.doc, L, F);
           L.dock = v || null; E.changed(); refreshSide();
         })) : null,
         L.dock ? h('div.small.muted', 'Centred in the band and shrunk to fit it. Drag it out to place it freely.') : h('div.col',
           slider('Turn', -180, 180, 1, L.rot || 0, (v, d) => { L.rot = v; E.changed(d); }, (v) => v + '°'),
+          boxSizeRow(L, F),
           h('div.row.wrap',
-            switchEl('Wrap at a width', !!L.w, (v) => { L.w = v ? 0.8 : null; E.changed(); refreshSide(); }),
             h('button.btn.small', { title: 'Centre horizontally', on: { click: () => { L.x = 0.5; E.changed(); } } }, '↔ Centre'),
             h('button.btn.small', { title: 'To the top', on: { click: () => { L.y = 0.12; E.changed(); } } }, '⤒ Top'),
             h('button.btn.small', { title: 'To the bottom', on: { click: () => { L.y = 0.88; E.changed(); } } }, '⤓ Bottom'))),

@@ -5,7 +5,7 @@
 //    (the way Clip Captioner sized its captions).
 
 import { uid, clamp } from './util.js';
-import { drawText, plainText } from './text.js';
+import { drawText, plainText, textPad } from './text.js';
 import { drawGroup } from './bubbles.js';
 
 export const ASPECTS = [['free', 'Free'], ['original', 'Original'], ['1:1', '1:1 square'], ['4:5', '4:5 portrait'], ['9:16', '9:16 story'], ['16:9', '16:9 wide'], ['4:3', '4:3'], ['3:2', '3:2']];
@@ -90,7 +90,7 @@ export function normDoc(d, src) {
 export function styleFrom(id, extra = {}) { const p = TEXT_STYLES.find((s) => s[0] === id); return { ...BASE_STYLE, ...(p ? p[2] : {}), ...extra }; }
 export function newLayer(kind = 'text', patch = {}) {
   return {
-    id: uid('ly'), kind, text: kind === 'bubble' ? 'Hello!' : 'Your caption', x: 0.5, y: 0.5, w: kind === 'bubble' ? null : 0.86, rot: 0,
+    id: uid('ly'), kind, text: kind === 'bubble' ? 'Hello!' : 'Your caption', x: 0.5, y: 0.5, w: kind === 'bubble' ? null : 0.86, h: null, rot: 0,
     a: null, b: null, dock: null, shape: 'oval', tail: { x: 0.62, y: 0.78, on: true },
     style: kind === 'bubble' ? { ...BASE_STYLE, font: 'Comic Neue', size: 0.06, color: '#111111', stroke: '#111111', strokeW: 0.05, bg: '#ffffff' } : styleFrom('meme'),
     ...patch,
@@ -150,7 +150,16 @@ export function placeLayer(doc, L, F = frameOf(doc)) {
     }
     return { x: box.x, y: box.y, maxW: box.w, S, docked: true };
   }
-  return { x: L.x * F.W, y: L.y * F.H, maxW: L.w ? L.w * F.W : null, S: resolveStyle(L.style, F) };
+  // free text: L.w × L.h is the box (fractions of the frame); no L.w = the box follows the text; no L.h = auto height
+  const S = resolveStyle(L.style, F);
+  if (L.w) { S.boxW = L.w * F.W; S.boxH = L.h ? L.h * F.H : 0; }
+  return { x: L.x * F.W, y: L.y * F.H, maxW: null, S };
+}
+/** A caption in a band becomes a free text box of the same look, where it was. */
+export function undock(doc, L, F = frameOf(doc)) {
+  const P = placeLayer(doc, L, F);
+  L.x = P.x / F.W; L.y = P.y / F.H; L.style.size = P.S.px / F.short;
+  L.w = (P.maxW + 2 * textPad(P.S)) / F.W; L.h = null; L.dock = null;
 }
 export const activeAt = (L, t) => (L.a == null || t >= L.a - 1e-6) && (L.b == null || t < L.b - 1e-6);
 

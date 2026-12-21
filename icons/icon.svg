@@ -1,23 +1,23 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
   <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="0.45" y2="1"><stop offset="0" stop-color="#1B2A5E"/><stop offset=".55" stop-color="#43307F"/><stop offset="1" stop-color="#7E3A80"/></linearGradient>
+    <linearGradient id="bg" x1="0" y1="0" x2="0.45" y2="1"><stop offset="0" stop-color="#3A0610"/><stop offset=".55" stop-color="#7A0E1F"/><stop offset="1" stop-color="#A3162B"/></linearGradient>
     <linearGradient id="gold" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#FFF6C9"/><stop offset="1" stop-color="#F5C97A"/></linearGradient>
   </defs>
   <rect width="512" height="512" rx="112" fill="url(#bg)"/>
   <!-- clapper arm -->
   <g transform="rotate(-14 112 176)">
-    <rect x="96" y="128" width="320" height="58" rx="12" fill="#F7F4FF"/>
-    <path d="M136 128h44l-36 58h-44zM228 128h44l-36 58h-44zM320 128h44l-36 58h-44z" fill="#2A2350"/>
+    <rect x="96" y="128" width="320" height="58" rx="12" fill="#FFF6F3"/>
+    <path d="M136 128h44l-36 58h-44zM228 128h44l-36 58h-44zM320 128h44l-36 58h-44z" fill="#3B0A14"/>
   </g>
   <!-- board -->
-  <rect x="96" y="204" width="320" height="214" rx="22" fill="#F7F4FF"/>
-  <rect x="96" y="204" width="320" height="46" rx="22" fill="#2A2350"/>
-  <rect x="96" y="228" width="320" height="22" fill="#2A2350"/>
-  <path d="M136 204h44l-30 46h-44zM228 204h44l-30 46h-44zM320 204h44l-30 46h-44z" fill="#F7F4FF" opacity=".9"/>
+  <rect x="96" y="204" width="320" height="214" rx="22" fill="#FFF6F3"/>
+  <rect x="96" y="204" width="320" height="46" rx="22" fill="#3B0A14"/>
+  <rect x="96" y="228" width="320" height="22" fill="#3B0A14"/>
+  <path d="M136 204h44l-30 46h-44zM228 204h44l-30 46h-44zM320 204h44l-30 46h-44z" fill="#FFF6F3" opacity=".9"/>
   <!-- caption lines -->
-  <rect x="140" y="336" width="232" height="22" rx="11" fill="#2A2350" opacity=".85"/>
-  <rect x="176" y="370" width="160" height="18" rx="9" fill="#2A2350" opacity=".45"/>
+  <rect x="140" y="336" width="232" height="22" rx="11" fill="#3B0A14" opacity=".85"/>
+  <rect x="176" y="370" width="160" height="18" rx="9" fill="#3B0A14" opacity=".45"/>
   <!-- prime star -->
-  <path d="M256 262c6 26 14 34 40 40-26 6-34 14-40 40-6-26-14-34-40-40 26-6 34-14 40-40z" fill="url(#gold)" stroke="#2A2350" stroke-width="6" stroke-linejoin="round"/>
+  <path d="M256 262c6 26 14 34 40 40-26 6-34 14-40 40-6-26-14-34-40-40 26-6 34-14 40-40z" fill="url(#gold)" stroke="#3B0A14" stroke-width="6" stroke-linejoin="round"/>
   <path d="M398 74c4 16 9 21 25 25-16 4-21 9-25 25-4-16-9-21-25-25 16-4 21-9 25-25z" fill="url(#gold)"/>
 </svg>
