@@ -213,9 +213,11 @@ export function bubbleGroup(L, F) {
   const x = L.x * F.W, y = L.y * F.H;
   const tip = L.tail?.on && L.shape !== 'rect' ? { x: L.tail.x * F.W - x, y: L.tail.y * F.H - y } : { x: null, y: null };
   const bubble = {
-    id: L.id, x, y, text: plainText(L.text), w: L.w ? L.w * F.W : null, h: null, shape: L.shape || 'oval',
+    // w × h: the bubble's own size (its corners set it); the text rewraps inside and it never gets too small for it
+    id: L.id, x, y, text: plainText(L.text), w: L.w ? L.w * F.W : null, h: L.h ? L.h * F.H : null, shape: L.shape || 'oval',
     font: S.font, size: S.px, bold: S.bold, italic: S.italic, color: S.color, align: 'center', pad: 0.5,
-    tail: { on: !!(L.tail?.on && L.shape !== 'rect'), x: tip.x, y: tip.y, w: 1, curve: 0.2, root: null },
+    // root: where the tail leaves the outline (a direction from the centre), or null = aimed from the centre
+    tail: { on: !!(L.tail?.on && L.shape !== 'rect'), x: tip.x, y: tip.y, w: 1, curve: 0.2, root: L.tail?.root || null },
   };
   return { fill: S.bg || '#ffffff', stroke: S.stroke || '#111111', strokeW: S.stroke ? Math.max(1, S.strokeW * S.px) : 0, bubbles: [bubble], links: [] };
 }

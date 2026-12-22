@@ -10,7 +10,7 @@ import {
 } from './doc.js';
 import { drawText, FONTS, plainText, textPad } from './text.js';
 import { markupToHtml, htmlToMarkup, caretTo } from './inlinetext.js';
-import { body as bubbleBody, tailTip, fontOf as bubbleFont } from './bubbles.js';
+import { body as bubbleBody, tailTip, tailAnchor, anchorFromPoint, fontOf as bubbleFont } from './bubbles.js';
 import { openSource } from './media.js';
 import { lib } from './library.js';
 import { timeline, fmtTime } from './timeline.js';
@@ -258,8 +258,14 @@ export async function editorView(item, { onExit }) {
     const rot = (B.rot || 0) * Math.PI / 180, c = Math.cos(rot), s = Math.sin(rot);
     const at = (dx, dy) => ({ x: B.x + dx * c - dy * s, y: B.y + dx * s + dy * c });
     if (L.kind === 'bubble') {
-      if (L.tail?.on && L.shape !== 'rect') { const T = tailTip(B.bubble, B.bd); out.push({ id: 'tail', ...{ x: B.x + T.x, y: B.y + T.y } }); }
-      out.push({ id: 'size', ...at(B.w / 2, B.h / 2) });
+      // as in the Speech Bubble plug-in: four corners reshape the bubble, the yellow point is where the tail
+      // leaves it, the round handle is the tail's tip
+      const core = B.bd.core;
+      for (const [id, sx, sy] of [['nw', -1, -1], ['ne', 1, -1], ['se', 1, 1], ['sw', -1, 1]]) out.push({ id, sx, sy, bubble: true, x: B.x + (sx * core.w) / 2, y: B.y + (sy * core.h) / 2 });
+      if (L.tail?.on && L.shape !== 'rect') {
+        const A = tailAnchor(B.bubble, B.bd), T = tailTip(B.bubble, B.bd);
+        out.push({ id: 'base', x: B.x + A.x, y: B.y + A.y }, { id: 'tail', x: B.x + T.x, y: B.y + T.y });
+      }
       return out;
     }
     if (L.dock) return out;
@@ -276,8 +282,9 @@ export async function editorView(item, { onExit }) {
       ctx.beginPath();
       if (p.id === 'rot') { ctx.moveTo(B.x, B.y); ctx.strokeStyle = 'rgba(255,255,255,.5)'; ctx.arc(p.x, p.y, hs, 0, Math.PI * 2); }
       else if (p.id === 'tail') ctx.arc(p.x, p.y, hs * 1.1, 0, Math.PI * 2);
+      else if (p.id === 'base') { ctx.moveTo(p.x, p.y - hs * 1.2); ctx.lineTo(p.x + hs * 1.2, p.y); ctx.lineTo(p.x, p.y + hs * 1.2); ctx.lineTo(p.x - hs * 1.2, p.y); ctx.closePath(); }
       else ctx.rect(p.x - hs, p.y - hs, hs * 2, hs * 2);
-      ctx.fillStyle = p.id === 'tail' ? accent() : '#fff'; ctx.strokeStyle = '#1b1b1f';
+      ctx.fillStyle = p.id === 'tail' ? accent() : p.id === 'base' ? (L.tail?.root ? '#ffd23f' : '#fff3b0') : '#fff'; ctx.strokeStyle = '#1b1b1f';
       ctx.fill(); ctx.stroke();
     }
     ctx.restore();
@@ -400,13 +407,17 @@ export async function editorView(item, { onExit }) {
   };
   cv.addEventListener('pointerup', end); cv.addEventListener('pointercancel', end);
   cv.addEventListener('contextmenu', (e) => e.preventDefault());
-  cv.addEventListener('dblclick', (e) => { const hit = hitLayer(toFrame(e)); if (hit) startEdit(hit.L, { x: e.clientX, y: e.clientY }); });
+  cv.addEventListener('dblclick', (e) => {
+    const hit = hitLayer(toFrame(e));
+    if (hit?.part === 'base') { hit.L.tail.root = null; E.changed(); return; } // the tail leaves from the centre again
+    if (hit && hit.part === 'move') startEdit(hit.L, { x: e.clientX, y: e.clientY });
+  });
 
   function hoverCursor(e) {
     const p = toFrame(e);
     let c = 'default';
     if (E.mode === 'crop') { const ch = cropHit(p); c = ch ? ({ n: 'ns-resize', s: 'ns-resize', e: 'ew-resize', w: 'ew-resize', nw: 'nwse-resize', se: 'nwse-resize', ne: 'nesw-resize', sw: 'nesw-resize', move: 'move' })[ch] : 'crosshair'; }
-    else { const hit = hitLayer(p); if (hit) c = { move: 'move', n: 'ns-resize', s: 'ns-resize', e: 'ew-resize', w: 'ew-resize', nw: 'nwse-resize', se: 'nwse-resize', ne: 'nesw-resize', sw: 'nesw-resize', size: 'nwse-resize', rot: 'grab', tail: 'pointer' }[hit.part] || 'move'; else if (hitSubs(p)) c = 'ns-resize'; }
+    else { const hit = hitLayer(p); if (hit) c = { move: 'move', n: 'ns-resize', s: 'ns-resize', e: 'ew-resize', w: 'ew-resize', nw: 'nwse-resize', se: 'nwse-resize', ne: 'nesw-resize', sw: 'nesw-resize', size: 'nwse-resize', rot: 'grab', tail: 'crosshair', base: 'grab' }[hit.part] || 'move'; else if (hitSubs(p)) c = 'ns-resize'; }
     cv.style.cursor = c;
   }
 
@@ -434,7 +445,20 @@ export async function editorView(item, { onExit }) {
       }
       const ddx = cx - start.B.x, ddy = cy - start.B.y;
       L.x = start.x + ddx / F.W; L.y = start.y + ddy / F.H;
-      if (L.kind === 'bubble' && L.tail) { L.tail.x = start.tail.x + ddx / F.W; L.tail.y = start.tail.y + ddy / F.H; }
+      // like the plug-in, the tail keeps pointing at whoever speaks while the bubble moves (Shift: it comes along)
+      if (L.kind === 'bubble' && L.tail) { const k = e.shiftKey ? 1 : 0; L.tail.x = start.tail.x + (k * ddx) / F.W; L.tail.y = start.tail.y + (k * ddy) / F.H; }
+    } else if (L.kind === 'bubble' && ['nw', 'ne', 'se', 'sw'].includes(part)) {
+      // the opposite corner stays put; the bubble takes the size between it and the pointer, the text rewraps
+      const core = start.B.bd.core, [sx, sy] = { nw: [-1, -1], ne: [1, -1], se: [1, 1], sw: [-1, 1] }[part];
+      const fx = start.B.x - (sx * core.w) / 2, fy = start.B.y - (sy * core.h) / 2;
+      const min = start.B.bubble.size * 1.5, w = Math.max(min, Math.abs(p.x - fx)), hh = Math.max(min, Math.abs(p.y - fy));
+      const gx = p.x >= fx ? 1 : -1, gy = p.y >= fy ? 1 : -1;
+      if (e.shiftKey) L.style.size = clamp(start.size * (w / core.w), 0.005, 0.8);
+      L.w = w / F.W; L.h = hh / F.H;
+      L.x = (fx + (gx * w) / 2) / F.W; L.y = (fy + (gy * hh) / 2) / F.H;
+    } else if (part === 'base') {
+      const b = bubbleGroup(L, F).bubbles[0];
+      L.tail.root = anchorFromPoint(b, p);
     } else if (BOX_HANDLES.some((hd) => hd[0] === part)) {
       const [, hx, hy] = BOX_HANDLES.find((hd) => hd[0] === part);
       const r = (start.B.rot || 0) * Math.PI / 180, c = Math.cos(r), sn = Math.sin(r);
@@ -965,7 +989,12 @@ export async function editorView(item, { onExit }) {
     if (L.kind === 'bubble') {
       out.push(h('div.section', h('div.label', 'Bubble'),
         h('div.shape-btns', SHAPES.map(([id, ic, tip]) => h('button.icon-btn' + (L.shape === id ? '.on' : ''), { title: tip, on: { click: () => { L.shape = id; E.changed(); refreshSide(); } } }, ic))),
-        switchEl('Tail (drag its tip on the picture)', !!L.tail?.on, (v) => { L.tail.on = v; E.changed(); }),
+        switchEl('Tail', !!L.tail?.on, (v) => { L.tail.on = v; E.changed(); refreshSide(); }),
+        L.tail?.on ? h('div.small.muted', 'Drag the round handle to aim the tail, and the yellow diamond to move where it leaves the bubble (double-click the diamond: from the centre again). The tail stays put when you move the bubble; hold Shift to bring it along.') : null,
+        h('div.row.wrap',
+          L.w || L.h ? h('button.btn.small', { title: 'Let the bubble take the size of its text again', on: { click: () => { L.w = null; L.h = null; E.changed(); refreshSide(); } } }, '↺ Fit to text') : null,
+          L.tail?.root ? h('button.btn.small', { title: 'The tail leaves the bubble on the way from its centre', on: { click: () => { L.tail.root = null; E.changed(); refreshSide(); } } }, '↺ Tail from the centre') : null),
+        h('div.small.muted', 'Drag the corners to reshape the bubble; the text rewraps inside (Shift: the text grows with it).'),
         ...styleControls(L.style, (d) => E.changed(d), { bubble: true, refreshList: refreshSide })));
     } else {
       out.push(h('div.section', h('div.label', 'Look'), ...styleControls(L.style, (d) => E.changed(d), { refreshList: refreshSide })));
