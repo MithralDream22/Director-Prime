@@ -121,7 +121,7 @@ export function timeline(E) {
     textTrack.querySelectorAll('.tl-bar').forEach((x) => x.remove());
     subTrack.querySelectorAll('.tl-bar').forEach((x) => x.remove());
     const LANE = 20;
-    E.doc.layers.forEach((L, i) => { const b = bar('layer', L, plainText(L.text).split('\n')[0] || (L.kind === 'bubble' ? 'Bubble' : 'Text'), E.sel === L.id); b.style.top = 2 + i * LANE + 'px'; b.style.height = LANE - 3 + 'px'; b.style.bottom = 'auto'; textTrack.append(b); });
+    E.doc.layers.forEach((L, i) => { const b = bar('layer', L, plainText(L.text).split('\n')[0] || 'Text', E.sel === L.id); b.style.top = 2 + i * LANE + 'px'; b.style.height = LANE - 3 + 'px'; b.style.bottom = 'auto'; textTrack.append(b); });
     textTrack.style.height = Math.max(1, E.doc.layers.length) * LANE + 4 + 'px';
     for (const s of E.doc.subs.items) subTrack.append(bar('sub', s, plainText(s.text).split('\n')[0] || '…', E.sel === 'sub:' + s.id));
     place();

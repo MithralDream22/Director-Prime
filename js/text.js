@@ -89,6 +89,47 @@ export function layoutText(src, S, maxW = null) {
   return { lines, w, h: lines.length * lh, lh };
 }
 
+/**
+ * Where the baseline sits in a line of height lh: as in CSS, the font's ascent + descent are centred in the
+ * line. Using the same rule as the browser keeps the text still when the box switches to typing.
+ */
+const metricCache = new Map();
+if (typeof document !== 'undefined') document.fonts?.addEventListener?.('loadingdone', () => metricCache.clear()); // measured before a font arrived
+export function fontMetrics(font) {
+  let m = metricCache.get(font);
+  if (!m) {
+    mx.font = font;
+    const t = mx.measureText('Hg');
+    m = { a: t.fontBoundingBoxAscent ?? t.actualBoundingBoxAscent, d: t.fontBoundingBoxDescent ?? t.actualBoundingBoxDescent };
+    if (metricCache.size > 200) metricCache.clear();
+    metricCache.set(font, m);
+  }
+  return m;
+}
+export function baselineIn(S, lh) {
+  const m = fontMetrics(fontFor(S, {}));
+  return (lh - (m.a + m.d)) / 2 + m.a;
+}
+
+// ------------------------------------------------------------------ drop shadow
+
+/** Drop shadow presets. Blur and distance are fractions of the font size; the angle points where the shadow falls. */
+export const SHADOW_PRESETS = [
+  ['soft', 'Soft', { shadowBlur: 0.18, shadowDist: 0.09, shadowAngle: 55, shadowAlpha: 0.65 }],
+  ['hard', 'Hard', { shadowBlur: 0, shadowDist: 0.07, shadowAngle: 45, shadowAlpha: 1 }],
+  ['far', 'Far', { shadowBlur: 0.02, shadowDist: 0.2, shadowAngle: 45, shadowAlpha: 0.85 }],
+  ['lift', 'Lifted', { shadowBlur: 0.4, shadowDist: 0.16, shadowAngle: 90, shadowAlpha: 0.5 }],
+  ['glow', 'Glow', { shadowBlur: 0.5, shadowDist: 0, shadowAngle: 90, shadowAlpha: 0.9 }],
+  ['halo', 'Tight halo', { shadowBlur: 0.12, shadowDist: 0, shadowAngle: 90, shadowAlpha: 1 }],
+];
+const SHADOW_DEFAULT = { shadowColor: '#000000', ...SHADOW_PRESETS[0][2] };
+export const shadowOf = (S) => ({ ...SHADOW_DEFAULT, ...Object.fromEntries(Object.keys(SHADOW_DEFAULT).filter((k) => S[k] != null).map((k) => [k, S[k]])) });
+export function shadowRgba(D) {
+  const m = /^#?([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})/i.exec(D.shadowColor || '#000000');
+  if (!m) return D.shadowColor;
+  return `rgba(${parseInt(m[1], 16)},${parseInt(m[2], 16)},${parseInt(m[3], 16)},${D.shadowAlpha})`;
+}
+
 /** Inner margin of a text box. */
 export const textPad = (S) => (S.bg ? S.px * (S.bgPad ?? 0.35) : S.px * 0.1);
 
@@ -135,14 +176,14 @@ export function drawText(ctx, src, S, x, y, maxW = null, rot = 0, { measureOnly 
   if (S.ghost) { ctx.restore(); return box; } // the letters are being typed on top (inline editor)
   const innerW = boxW - pad * 2;
   const top = -boxH / 2 + pad;
-  ctx.textBaseline = 'middle';
+  ctx.textBaseline = 'alphabetic';
   ctx.textAlign = 'left';
   if ('letterSpacing' in ctx) ctx.letterSpacing = (S.letter || 0) * S.px + 'px';
   const strokeW = S.stroke && S.strokeW > 0 ? S.strokeW * S.px : 0;
   // positions of every piece
   const placed = [];
   L.lines.forEach((ln, i) => {
-    const ly = top + i * L.lh + L.lh / 2;
+    const ly = top + i * L.lh + baselineIn(S, L.lh); // the baseline, placed the way CSS places it in a line box
     let lx, gap = 0;
     const isLast = i === L.lines.length - 1;
     if (S.align === 'left') lx = -innerW / 2;
@@ -156,8 +197,10 @@ export function drawText(ctx, src, S, x, y, maxW = null, rot = 0, { measureOnly 
   });
   const shadow = () => {
     if (!S.shadow) return;
-    ctx.shadowColor = S.shadowColor || 'rgba(0,0,0,.65)';
-    ctx.shadowBlur = S.px * 0.18; ctx.shadowOffsetX = S.px * 0.05; ctx.shadowOffsetY = S.px * 0.07;
+    // canvas shadows ignore the transform: scale them by it, so the preview at any zoom matches the export
+    const D = shadowOf(S), m = ctx.getTransform(), k = Math.hypot(m.a, m.b) || 1, r = (D.shadowAngle * Math.PI) / 180;
+    ctx.shadowColor = shadowRgba(D);
+    ctx.shadowBlur = D.shadowBlur * S.px * k; ctx.shadowOffsetX = Math.cos(r) * D.shadowDist * S.px * k; ctx.shadowOffsetY = Math.sin(r) * D.shadowDist * S.px * k;
   };
   if (strokeW) {
     ctx.save(); shadow();
@@ -173,8 +216,8 @@ export function drawText(ctx, src, S, x, y, maxW = null, rot = 0, { measureOnly 
     ctx.fillStyle = p.r.c || S.color;
     if (!p.space) ctx.fillText(p.text, px, py);
     const th = Math.max(1, S.px * 0.07);
-    if (p.r.u) ctx.fillRect(px, py + S.px * 0.42, p.w, th);
-    if (p.r.s) ctx.fillRect(px, py - th / 2 + S.px * 0.02, p.w, th);
+    if (p.r.u) ctx.fillRect(px, py + S.px * 0.1, p.w, th);
+    if (p.r.s) ctx.fillRect(px, py - th / 2 - S.px * 0.3, p.w, th);
   }
   ctx.restore();
   ctx.restore();

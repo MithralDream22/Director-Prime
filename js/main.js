@@ -29,7 +29,7 @@ function refreshTop() {
     const E = current?.E;
     if (E) {
       const tab = (m, l, tip) => h('button' + (E.mode === m ? '.on' : ''), { role: 'tab', title: tip, on: { click: () => E.setMode(m) } }, l);
-      const tabs = h('div.mode-tabs', { role: 'tablist' }, tab('crop', 'Crop', 'Crop, turn and flip (C)'), tab('caption', 'Caption', 'Bands, text and bubbles'), E.doc.src.kind !== 'image' ? tab('subs', 'Subtitles', 'Timed subtitles') : null);
+      const tabs = h('div.mode-tabs', { role: 'tablist' }, tab('crop', 'Crop', 'Crop, turn and flip (C)'), tab('caption', 'Caption', 'Caption bands and text'), E.doc.src.kind !== 'image' ? tab('subs', 'Subtitles', 'Timed subtitles') : null);
       E.onMode = () => refreshTop();
       items.push(h('div.spacer'), tabs, h('div.spacer'), h('button.btn.primary', { title: 'Export (Ctrl E)', on: { click: () => E.doExport() } }, '⤓ Export'));
     } else items.push(h('div.spacer'));
@@ -99,7 +99,7 @@ async function appSettings() {
     h('div.label', 'Keyboard (editor)'),
     h('div.keys',
       h('kbd', 'Space'), 'Play / pause the trimmed part', h('kbd', 'I / O'), 'Start / end the clip at the playhead', h('kbd', '← →'), 'One frame back / on (Shift: 1 s)',
-      h('kbd', 'C'), 'Crop mode', h('kbd', 'T'), 'Add text', h('kbd', 'B'), 'Add a speech bubble', h('kbd', 'S'), 'Subtitle at the playhead (Enter in a subtitle: next one)',
+      h('kbd', 'C'), 'Crop mode', h('kbd', 'T'), 'Add text', h('kbd', 'S'), 'Subtitle at the playhead (Enter in a subtitle: next one)',
       h('kbd', 'Ctrl B / I / U'), 'Bold / italic / underline the selected words', h('kbd', 'Del'), 'Delete the selected text', h('kbd', 'Ctrl D'), 'Duplicate',
       h('kbd', 'Ctrl Z / Ctrl Shift Z'), 'Undo / redo', h('kbd', 'Ctrl E'), 'Export', h('kbd', 'Wheel / pinch'), 'Zoom', h('kbd', 'Right or middle drag'), 'Pan', h('kbd', 'Alt'), 'No snapping / free crop ratio while dragging'),
   ], [{ label: 'Close', primary: true, value: true }], { wide: true });

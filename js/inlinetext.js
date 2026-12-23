@@ -1,6 +1,6 @@
 // Typing straight into a text box on the picture (the way GIMP's text tool works).
 // The box is a contenteditable element laid over the canvas with the caption's own font, size, colour and
-// outline; the canvas keeps drawing everything else (the background box, the bubble) behind it.
+// outline; the canvas keeps drawing everything else (the background box) behind it.
 // What is typed is kept in Director Prime's light markup (see text.js), so per-word bold, italic, underline,
 // strike and colour round-trip between the two.
 

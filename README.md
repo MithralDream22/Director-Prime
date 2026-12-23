@@ -5,7 +5,7 @@
 <h1 align="center">Director Prime</h1>
 
 <p align="center">
-  Caption clips: crop and trim videos, GIFs and images, add caption bands, free text, speech bubbles and timed subtitles,<br>
+  Caption clips: crop and trim videos, GIFs and images, add caption bands, free text and timed subtitles,<br>
   and export GIFs, videos or images — with a library that remembers which clips you already used.
 </p>
 
@@ -32,9 +32,8 @@ FOSS has had an ergonomics problem for decades: the code underneath is solid, bu
 | Project | Author(s) | License | Support / donate |
 |---|---|---|---|
 | Clip Captioner — the workflow this app grew from: trimming with In/Out, caption bands sized by the picture's shorter side, band and text style presets, colour swatches from the picture, per-word formatting, the GIF presets and dither choices | MithralDream22 | unpublished; reused by its author | — |
-| [Comix Assembly](https://github.com/MithralDream22/Comix-Assembly-) — speech-bubble geometry (`js/bubbles.js`, `js/geom.js`), the editor layout with tool column, side tabs and floating bar, the Electron and Capacitor shells and build workflow | MithralDream22 | MIT | — |
-| Speech Bubble plug-in for GIMP — cloud bumps spread by arc length, tapered tails, bubble size with a minimum padding (through Comix Assembly) | MithralDream22 | unpublished; reused by its author | — |
-| [NAI Dreamweaver Studio](https://github.com/MithralDream22/NAI-Dreamweaver-Studio) — the look of the controls, the bubble shape set, the default NovelAI Night theme | MithralDream22 | GPL-3.0 (the parts reused here are relicensed as MIT by their author) | — |
+| [Comix Assembly](https://github.com/MithralDream22/Comix-Assembly-) — the editor layout with side tabs and floating bar, the Electron and Capacitor shells and build workflow | MithralDream22 | MIT | — |
+| [NAI Dreamweaver Studio](https://github.com/MithralDream22/NAI-Dreamweaver-Studio) — the look of the controls, the default NovelAI Night theme | MithralDream22 | GPL-3.0 (the parts reused here are relicensed as MIT by their author) | — |
 | [AI Atelier](https://github.com/MithralDream22/ai-atelier) — the library / project view: status filters, projects, folders, the details panel | MithralDream22 | MIT | — |
 | [TrueScribe](https://github.com/MithralDream22/TrueScribe) — the themes (gradients and star backdrop) | MithralDream22 | MIT | — |
 | [Mediabunny](https://github.com/Vanilagy/mediabunny) — reading and writing MP4 / WebM, decoding video frames, encoding video and sound (bundled as `vendor/mediabunny.min.mjs`) | Vanilagy and contributors | MPL-2.0 (the file stays under MPL-2.0) | [GitHub Sponsors](https://github.com/sponsors/Vanilagy) |
@@ -113,16 +112,16 @@ Paste the link of a post and its video, GIF or pictures are downloaded into the 
 
 ## The editor
 
-**Crop · Caption · Subtitles** along the top; the timeline under the picture for videos and GIFs. Every edit is saved as a draft, so you can leave and come back.
+**Crop · Caption · Subtitles** along the top; undo, redo, fit and the side panel switch in the corner of the picture; the timeline under the picture for videos and GIFs. Every edit is saved as a draft, so you can leave and come back.
 
 - **Crop:** aspect presets (Free, Original, 1:1, 4:5, 9:16, 16:9, 4:3, 3:2), drag the frame or its handles (Alt ignores the ratio), turn 90°, mirror.
 - **Trim:** drag the handles on the timeline, or **I** / **O** at the playhead. **Space** plays the trimmed part on a loop.
 - **Speed and frame rate** sit under the picture, next to the play button. **Speed** (10–1000 %) makes the export faster or slower, and the preview plays at it too; captions and subtitles stay on the same pictures. **FPS** is the frame rate of exported GIFs (a GIF source can keep its **own timing**). **◷ Preview fps** plays the preview at that frame rate, to see how smooth it will be.
-- **Caption bands:** Clean caption, Top title, Bottom band, Polaroid, Even frame, Side panel, Left note — or set each side yourself. Sizes follow the picture's shorter side, so a caption looks the same at any GIF width. Colours can be picked from swatches taken from the picture. A caption **in a band** is centred in it and shrinks to fit; drag it out to place it freely.
+- **Caption bands:** a new clip starts with a **side panel on the right** holding its caption. Buttons move the band to the **Left**, **Right**, **Left + Right** (a caption on each side), **Top** or **Bottom**, or switch it **Off**; one slider sets its width (or height). **Polaroid** and **Even frame** put a frame around the whole picture. Sizes follow the picture's shorter side, so a caption looks the same at any GIF width. Colours can be picked from swatches taken from the picture. A caption **in a band** is centred in it and shrinks to fit; drag it out to place it freely.
 - **Type in the box, on the picture** (like GIMP's text tool): a new caption opens ready to type; click a selected caption again (or double-click it, or press Enter) to type in it, with the caret where you clicked. Esc or a click outside finishes.
-- **Text boxes like GIMP's:** a text layer is a box. Drag its corners and sides to set its size; the text wraps inside it and keeps its font size (Shift + corner scales the text too). A box with a set height cuts off text that doesn't fit, and shows a red edge. **↺ Fit to text** makes the box follow the text again. Font sizes and box sizes are in pixels of the picture (and scale with the export). Moving and resizing snap to the frame's edges, to a small margin inside them, to the picture's edges and to the centre, with a guide line (hold Alt to place freely). The round knob turns the box (Shift: 15° steps). Styles: Meme, Clean caption, Bold title, Elegant serif, Label, Subtitle, Comic, Shout; font, size, colour, outline, shadow, background box, alignment (incl. justify), line and letter spacing.
+- **Text boxes like GIMP's:** a text layer is a box. Drag its corners and sides to set its size; the text wraps inside it and keeps its font size (Shift + corner scales the text too). A box with a set height cuts off text that doesn't fit, and shows a red edge. **↺ Fit to text** makes the box follow the text again. Font sizes and box sizes are in pixels of the picture (and scale with the export). Moving and resizing snap to the frame's edges, to a small margin inside them, to the picture's edges and to the centre, with a guide line (hold Alt to place freely). The round knob turns the box (Shift: 15° steps). Styles: Meme, Clean caption, Bold title, Elegant serif, Label, Subtitle, Comic, Shout; font, size, colour, outline, drop shadow, background box, alignment (incl. justify), line and letter spacing.
 - **Per-word formatting:** while typing, select words and press **B I U S** or **A** (colour) on the bar above the caption (Ctrl B / I / U). With nothing selected, B and I change the whole caption. It is stored as light markup: `**bold**`, `*italic*`, `__underline__`, `~~strike~~`, `{#ff3366|colour}`.
-- **Speech bubbles** (oval, rounded, thought cloud, shout, whisper, caption box), handled as in the author's Speech Bubble plug-in for GIMP: drag a **corner** to reshape the bubble (the opposite corner stays put and the text rewraps inside; Shift scales the text too), drag the **round handle** to aim the tail, and the **yellow diamond** to choose where the tail leaves the bubble (double-click it to go back to the centre). Moving the bubble leaves the tail's tip where it is, so it keeps pointing at whoever speaks (Shift brings it along). **↺ Fit to text** lets the bubble follow its text again.
+- **Drop shadow:** presets Soft, Hard, Far, Lifted, Glow and Tight halo, or set its colour, opacity, blur, distance and direction yourself. Blur and distance follow the font size, and the preview while typing matches the export.
 - **Timing:** new text shows for the **whole clip**. It can also show from–to: drag its bar on the timeline (edges to stretch). Clicking a bar only selects it, and stretching it back over the whole clip (or double-clicking it) makes it whole-clip again.
 - **Subtitles:** press **S** at the playhead, type the line, **Enter** for the next one. Import `.srt` / `.vtt`, save `.srt`, one style for all, drag them on the picture to move them.
 
@@ -151,7 +150,7 @@ Paste the link of a post and its video, GIF or pictures are downloaded into the 
 | I / O | Clip start / end at the playhead |
 | ← → | One frame (Shift: one second) |
 | C | Crop mode |
-| T / B | Add text / speech bubble |
+| T | Add text |
 | S | Subtitle at the playhead |
 | Enter (or click the selected caption) | Type in it |
 | Esc | Finish typing |

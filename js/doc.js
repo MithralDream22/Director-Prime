@@ -6,7 +6,6 @@
 
 import { uid, clamp } from './util.js';
 import { drawText, plainText, textPad } from './text.js';
-import { drawGroup } from './bubbles.js';
 
 export const ASPECTS = [['free', 'Free'], ['original', 'Original'], ['1:1', '1:1 square'], ['4:5', '4:5 portrait'], ['9:16', '9:16 story'], ['16:9', '16:9 wide'], ['4:3', '4:3'], ['3:2', '3:2']];
 export const aspectValue = (a, doc) => {
@@ -30,18 +29,32 @@ export const TEXT_STYLES = [
   ['comic', 'Comic', { font: 'Comic Neue', size: 0.07, bold: true, color: '#111111', stroke: null, strokeW: 0, bg: null }],
   ['shout', 'Shout', { font: 'Bangers', size: 0.12, bold: false, color: '#ffe14d', stroke: '#1b1b1f', strokeW: 0.1, bg: null, letter: 0.03 }],
 ];
-/** Caption band presets (sides as fractions of the shorter side). Clip Captioner's edge styles. */
-export const BAND_STYLES = [
-  ['none', 'No band', { top: 0, bottom: 0, left: 0, right: 0 }, null],
-  ['clean', 'Clean caption', { top: 0.3, bottom: 0, left: 0, right: 0 }, 'clean'],
-  ['title', 'Top title', { top: 0.24, bottom: 0, left: 0, right: 0 }, 'title'],
-  ['bottom', 'Bottom band', { top: 0, bottom: 0.26, left: 0, right: 0 }, 'clean'],
-  ['polaroid', 'Polaroid', { top: 0.05, bottom: 0.3, left: 0.05, right: 0.05 }, 'serif'],
-  ['frame', 'Even frame', { top: 0.07, bottom: 0.07, left: 0.07, right: 0.07 }, null],
-  ['side', 'Side panel', { top: 0, bottom: 0, left: 0, right: 0.7 }, 'clean'],
-  ['note', 'Left note', { top: 0, bottom: 0, left: 0.6, right: 0 }, 'serif'],
+/** Where the caption band goes. A side panel on the right is the default; Left + Right holds a caption on each side. */
+export const BAND_SIDES = [
+  ['none', 'Off', [], '∅'],
+  ['left', 'Left', ['left'], '◧'],
+  ['right', 'Right', ['right'], '◨'],
+  ['both', 'Left + Right', ['left', 'right'], '◫'],
+  ['top', 'Top', ['top'], '⬒'],
+  ['bottom', 'Bottom', ['bottom'], '⬓'],
 ];
-export const SHAPES = [['oval', '◯', 'Speech (oval)'], ['round', '▢', 'Speech (rounded)'], ['cloud', '☁', 'Thought cloud'], ['burst', '✸', 'Shout (burst)'], ['whisper', '◌', 'Whisper (dashed)'], ['rect', '▭', 'Caption box']];
+/** Frames around the whole picture (sides as fractions of the shorter side, scaled by the band size). */
+export const BAND_FRAMES = [
+  ['polaroid', 'Polaroid', { top: 0.05, bottom: 0.3, left: 0.05, right: 0.05 }, 'bottom'],
+  ['frame', 'Even frame', { top: 0.07, bottom: 0.07, left: 0.07, right: 0.07 }, null],
+];
+export const BAND_DEFAULT_SIZE = { left: 0.7, right: 0.7, both: 0.6, top: 0.3, bottom: 0.3, polaroid: 0.3, frame: 0.07 };
+/** Sets the band sides from its style and size (size: the band's width or height, as a fraction of the shorter side). */
+export function applyBand(B) {
+  const side = BAND_SIDES.find((x) => x[0] === B.style), fr = BAND_FRAMES.find((x) => x[0] === B.style);
+  if (!side && !fr) return; // 'custom' (older drafts): the sides stay as they are
+  const z = { top: 0, bottom: 0, left: 0, right: 0 };
+  if (side) for (const d of side[2]) z[d] = B.size;
+  else if (fr) { const k = B.size / (fr[2].bottom || fr[2].top); for (const d in z) z[d] = fr[2][d] * k; }
+  Object.assign(B, z);
+}
+/** Which band sides hold a caption. */
+export const bandDocks = (B) => BAND_SIDES.find((x) => x[0] === B.style)?.[2] || (BAND_FRAMES.find((x) => x[0] === B.style)?.[3] ? [BAND_FRAMES.find((x) => x[0] === B.style)[3]] : []);
 
 /** GIF size presets (from Clip Captioner). width 0 = original size. The frame rate is set on its own, under the picture. */
 export const GIF_PRESETS = [
@@ -59,7 +72,7 @@ export function newDoc(src) {
     v: 1, src: { w: src.w, h: src.h, kind: src.kind, duration: src.duration || 0, fps: src.fps || 0 },
     rot: 0, flipH: false, crop: null, aspect: 'free',
     trim: { a: 0, b: src.duration || 0 }, speed: 1,
-    band: { top: 0, bottom: 0, left: 0, right: 0, color: '#ffffff', style: 'none' },
+    band: { top: 0, bottom: 0, left: 0, right: 0.7, color: '#ffffff', style: 'right', size: 0.7 },
     layers: [],
     subs: { items: [], x: 0.5, y: 0.94, w: 0.9, style: styleFrom('subtitle') },
     out: {
@@ -78,21 +91,30 @@ export function normDoc(d, src) {
   const out = { ...n, ...d };
   out.src = { ...n.src, ...d.src, w: src.w, h: src.h, kind: src.kind, duration: src.duration || d.src?.duration || 0 };
   out.band = { ...n.band, ...d.band };
+  if (d.band && d.band.size == null) {
+    // drafts from before 0.6: keep their sides, and read a style and size from them
+    const b = d.band, on = ['top', 'bottom', 'left', 'right'].filter((k) => b[k] > 0);
+    const style = !on.length ? 'none' : on.length === 1 ? on[0] : on.length === 2 && b.left && b.right ? 'both' : on.length === 4 && b.bottom > b.top ? 'polaroid' : on.length === 4 ? 'frame' : on[0];
+    out.band.style = style; out.band.size = Math.max(...on.map((k) => b[k]), 0) || BAND_DEFAULT_SIZE.right;
+    const t = { ...out.band }; applyBand(t);
+    if (['top', 'bottom', 'left', 'right'].some((k) => Math.abs(t[k] - b[k]) > 1e-3)) out.band.style = 'custom'; // sizes of its own: left as they are
+  }
   out.subs = { ...n.subs, ...d.subs, style: { ...n.subs.style, ...d.subs?.style } };
   out.out = { ...n.out, ...d.out, gif: { ...n.out.gif, ...d.out?.gif }, video: { ...n.out.video, ...d.out?.video }, image: { ...n.out.image, ...d.out?.image } };
   out.trim = { a: clamp(d.trim?.a ?? 0, 0, out.src.duration || 0), b: clamp(d.trim?.b ?? out.src.duration, 0, out.src.duration || 0) };
   if (out.trim.b <= out.trim.a) out.trim = { a: 0, b: out.src.duration };
   out.speed = clamp(Number(d.speed) || 1, 0.1, 10);
-  out.layers = (d.layers || []).map((L) => ({ ...newLayer('text'), ...L, style: { ...BASE_STYLE, ...L.style } }));
+  // speech bubbles were taken out in 0.6
+  out.layers = (d.layers || []).filter((L) => L.kind !== 'bubble').map((L) => ({ ...newLayer('text'), ...L, style: { ...BASE_STYLE, ...L.style } }));
   return out;
 }
 
 export function styleFrom(id, extra = {}) { const p = TEXT_STYLES.find((s) => s[0] === id); return { ...BASE_STYLE, ...(p ? p[2] : {}), ...extra }; }
 export function newLayer(kind = 'text', patch = {}) {
   return {
-    id: uid('ly'), kind, text: kind === 'bubble' ? 'Hello!' : 'Your caption', x: 0.5, y: 0.5, w: kind === 'bubble' ? null : 0.86, h: null, rot: 0,
-    a: null, b: null, dock: null, shape: 'oval', tail: { x: 0.62, y: 0.78, on: true },
-    style: kind === 'bubble' ? { ...BASE_STYLE, font: 'Comic Neue', size: 0.06, color: '#111111', stroke: '#111111', strokeW: 0.05, bg: '#ffffff' } : styleFrom('meme'),
+    id: uid('ly'), kind: 'text', text: 'Your caption', x: 0.5, y: 0.5, w: 0.86, h: null, rot: 0,
+    a: null, b: null, dock: null,
+    style: styleFrom('meme'),
     ...patch,
   };
 }
@@ -196,8 +218,7 @@ export function drawOverlays(ctx, doc, t, F = frameOf(doc), opts = {}) {
   for (const L of doc.layers) {
     if (L.hidden || L.id === opts.skip || !activeAt(L, t)) continue;
     const ghost = L.id === opts.ghost; // being typed into on the picture: everything but the letters
-    if (L.kind === 'bubble') drawGroup(ctx, bubbleGroup(L, F), ghost ? { skipText: L.id } : {});
-    else { const P = placeLayer(doc, L, F); drawText(ctx, L.text, ghost ? { ...P.S, ghost: true } : P.S, P.x, P.y, P.maxW, P.docked ? 0 : L.rot); }
+    const P = placeLayer(doc, L, F); drawText(ctx, L.text, ghost ? { ...P.S, ghost: true } : P.S, P.x, P.y, P.maxW, P.docked ? 0 : L.rot);
   }
   const sub = activeSub(doc, t);
   if (sub && !opts.noSubs) {
@@ -206,21 +227,6 @@ export function drawOverlays(ctx, doc, t, F = frameOf(doc), opts = {}) {
   }
 }
 export function activeSub(doc, t) { return doc.subs.items.find((s) => t >= s.a - 1e-6 && t < s.b - 1e-6) || null; }
-
-/** A speech-bubble layer as a Comix Assembly bubble group (frame pixels). */
-export function bubbleGroup(L, F) {
-  const S = resolveStyle(L.style, F);
-  const x = L.x * F.W, y = L.y * F.H;
-  const tip = L.tail?.on && L.shape !== 'rect' ? { x: L.tail.x * F.W - x, y: L.tail.y * F.H - y } : { x: null, y: null };
-  const bubble = {
-    // w × h: the bubble's own size (its corners set it); the text rewraps inside and it never gets too small for it
-    id: L.id, x, y, text: plainText(L.text), w: L.w ? L.w * F.W : null, h: L.h ? L.h * F.H : null, shape: L.shape || 'oval',
-    font: S.font, size: S.px, bold: S.bold, italic: S.italic, color: S.color, align: 'center', pad: 0.5,
-    // root: where the tail leaves the outline (a direction from the centre), or null = aimed from the centre
-    tail: { on: !!(L.tail?.on && L.shape !== 'rect'), x: tip.x, y: tip.y, w: 1, curve: 0.2, root: L.tail?.root || null },
-  };
-  return { fill: S.bg || '#ffffff', stroke: S.stroke || '#111111', strokeW: S.stroke ? Math.max(1, S.strokeW * S.px) : 0, bubbles: [bubble], links: [] };
-}
 
 // ------------------------------------------------------------------ colour swatches from the picture (for bands and text)
 

@@ -1,16 +1,15 @@
 // The editor: one source at a time. Three modes along the top — Crop, Caption, Subtitles — over one stage.
 //  Crop:      drag the frame or its handles; aspect presets, rotate, flip.
-//  Caption:   caption bands on any side, text anywhere (drag, stretch, turn), speech bubbles, timing.
+//  Caption:   caption bands on any side, text boxes anywhere (drag, size, turn), timing.
 //  Subtitles: timed lines along the timeline, SRT import/export, one style for all.
 
 import { h, clamp, debounce, toast, seg, select, slider, switchEl, colorField, numField, modal, confirm, clone, makeCanvas } from './util.js';
 import {
-  ASPECTS, aspectValue, TEXT_STYLES, BAND_STYLES, SHAPES, newDoc, normDoc, newLayer, newSub, styleFrom, rotated, cropOf, frameOf,
-  renderFrame, drawPicture, placeLayer, undock, activeAt, bubbleGroup, activeSub, resolveStyle, paletteOf, contrastText, clipLength, isTimed, dockBox,
+  ASPECTS, aspectValue, TEXT_STYLES, BAND_SIDES, BAND_FRAMES, BAND_DEFAULT_SIZE, applyBand, bandDocks, newDoc, normDoc, newLayer, newSub, styleFrom, rotated, cropOf, frameOf,
+  renderFrame, drawPicture, placeLayer, undock, activeAt, activeSub, resolveStyle, paletteOf, contrastText, clipLength, isTimed, dockBox,
 } from './doc.js';
-import { drawText, FONTS, plainText, textPad } from './text.js';
+import { drawText, FONTS, plainText, textPad, shadowOf, shadowRgba, SHADOW_PRESETS } from './text.js';
 import { markupToHtml, htmlToMarkup, caretTo } from './inlinetext.js';
-import { body as bubbleBody, tailTip, tailAnchor, anchorFromPoint, fontOf as bubbleFont } from './bubbles.js';
 import { openSource } from './media.js';
 import { lib } from './library.js';
 import { timeline, fmtTime } from './timeline.js';
@@ -44,10 +43,11 @@ export async function editorView(item, { onExit }) {
     if (st.lastGifFps) E.doc.out.gif.fps = st.lastGifFps;
     if (st.gifLossy) { E.doc.out.gif.lossy = st.gifLossy; E.doc.out.gif.lossyLevel = st.gifLossy; }
     E.mode = 'caption';
+    // the default: a side panel on the right with its caption in it
+    E.doc.layers.push(newLayer('text', { text: 'Your caption', dock: 'right', style: styleFrom('clean', { color: contrastText(E.doc.band.color) }) }));
   }
 
   // ------------------------------------------------------------------ layout
-  const toolcol = h('div.toolcol');
   const stageEl = h('div.stage');
   const cv = h('canvas'); stageEl.append(cv);
   const hint = h('div.hint.hidden'); stageEl.append(hint);
@@ -59,7 +59,8 @@ export async function editorView(item, { onExit }) {
   const center = h('div.ed-center', stageEl);
   const TL = isTimed(E.doc) ? timeline(E) : null;
   if (TL) center.append(TL.el);
-  root.append(toolcol, center, side);
+  const stageTools = h('div.stage-tools'); stageEl.append(stageTools);
+  root.append(center, side);
   const compactMQ = matchMedia('(max-width: 1100px), (max-height: 560px)');
   const setCompact = () => { root.classList.toggle('compact', compactMQ.matches); if (compactMQ.matches) root.classList.add('hide-right'); };
   setCompact(); compactMQ.addEventListener?.('change', setCompact);
@@ -243,10 +244,6 @@ export async function editorView(item, { onExit }) {
 
   /** Box of a layer in frame px: {x, y, w, h, rot} (centre). */
   function layerBox(L, F = frameOf(E.doc)) {
-    if (L.kind === 'bubble') {
-      const g = bubbleGroup(L, F), b = g.bubbles[0], bd = bubbleBody(b);
-      return { x: b.x, y: b.y, w: bd.ext.x * 2, h: bd.ext.y * 2, rot: 0, bubble: b, bd };
-    }
     const P = placeLayer(E.doc, L, F);
     const m = drawText(null, L.text || ' ', P.S, P.x, P.y, P.maxW, P.docked ? 0 : L.rot, { measureOnly: true });
     return { x: m.x, y: m.y, w: Math.max(m.w, P.S.px * 0.5), h: Math.max(m.h, P.S.px), rot: P.docked ? 0 : L.rot, P, overflow: m.overflow };
@@ -257,17 +254,6 @@ export async function editorView(item, { onExit }) {
     const out = [];
     const rot = (B.rot || 0) * Math.PI / 180, c = Math.cos(rot), s = Math.sin(rot);
     const at = (dx, dy) => ({ x: B.x + dx * c - dy * s, y: B.y + dx * s + dy * c });
-    if (L.kind === 'bubble') {
-      // as in the Speech Bubble plug-in: four corners reshape the bubble, the yellow point is where the tail
-      // leaves it, the round handle is the tail's tip
-      const core = B.bd.core;
-      for (const [id, sx, sy] of [['nw', -1, -1], ['ne', 1, -1], ['se', 1, 1], ['sw', -1, 1]]) out.push({ id, sx, sy, bubble: true, x: B.x + (sx * core.w) / 2, y: B.y + (sy * core.h) / 2 });
-      if (L.tail?.on && L.shape !== 'rect') {
-        const A = tailAnchor(B.bubble, B.bd), T = tailTip(B.bubble, B.bd);
-        out.push({ id: 'base', x: B.x + A.x, y: B.y + A.y }, { id: 'tail', x: B.x + T.x, y: B.y + T.y });
-      }
-      return out;
-    }
     if (L.dock) return out;
     // the box's corners and sides set its size (the text wraps inside it); the knob turns it
     for (const [id, sx, sy] of BOX_HANDLES) out.push({ id, sx, sy, ...at((sx * B.w) / 2, (sy * B.h) / 2) });
@@ -281,10 +267,8 @@ export async function editorView(item, { onExit }) {
     for (const p of handlesOf(L, B)) {
       ctx.beginPath();
       if (p.id === 'rot') { ctx.moveTo(B.x, B.y); ctx.strokeStyle = 'rgba(255,255,255,.5)'; ctx.arc(p.x, p.y, hs, 0, Math.PI * 2); }
-      else if (p.id === 'tail') ctx.arc(p.x, p.y, hs * 1.1, 0, Math.PI * 2);
-      else if (p.id === 'base') { ctx.moveTo(p.x, p.y - hs * 1.2); ctx.lineTo(p.x + hs * 1.2, p.y); ctx.lineTo(p.x, p.y + hs * 1.2); ctx.lineTo(p.x - hs * 1.2, p.y); ctx.closePath(); }
       else ctx.rect(p.x - hs, p.y - hs, hs * 2, hs * 2);
-      ctx.fillStyle = p.id === 'tail' ? accent() : p.id === 'base' ? (L.tail?.root ? '#ffd23f' : '#fff3b0') : '#fff'; ctx.strokeStyle = '#1b1b1f';
+      ctx.fillStyle = '#fff'; ctx.strokeStyle = '#1b1b1f';
       ctx.fill(); ctx.stroke();
     }
     ctx.restore();
@@ -357,7 +341,7 @@ export async function editorView(item, { onExit }) {
       const wasSel = E.sel === hit.L.id;
       E.select(hit.L.id);
       const L = hit.L, F = frameOf(E.doc);
-      const start = { p, x: L.x, y: L.y, w: L.w, h: L.h, rot: L.rot, size: L.style.size, tail: { ...L.tail }, B: hit.B, sx: e.clientX, sy: e.clientY };
+      const start = { p, x: L.x, y: L.y, w: L.w, h: L.h, rot: L.rot, size: L.style.size, B: hit.B, sx: e.clientX, sy: e.clientY };
       gesture = { kind: 'layer', part: hit.part, L, start, F, wasSel, moved: false };
       return;
     }
@@ -409,7 +393,6 @@ export async function editorView(item, { onExit }) {
   cv.addEventListener('contextmenu', (e) => e.preventDefault());
   cv.addEventListener('dblclick', (e) => {
     const hit = hitLayer(toFrame(e));
-    if (hit?.part === 'base') { hit.L.tail.root = null; E.changed(); return; } // the tail leaves from the centre again
     if (hit && hit.part === 'move') startEdit(hit.L, { x: e.clientX, y: e.clientY });
   });
 
@@ -417,7 +400,7 @@ export async function editorView(item, { onExit }) {
     const p = toFrame(e);
     let c = 'default';
     if (E.mode === 'crop') { const ch = cropHit(p); c = ch ? ({ n: 'ns-resize', s: 'ns-resize', e: 'ew-resize', w: 'ew-resize', nw: 'nwse-resize', se: 'nwse-resize', ne: 'nesw-resize', sw: 'nesw-resize', move: 'move' })[ch] : 'crosshair'; }
-    else { const hit = hitLayer(p); if (hit) c = { move: 'move', n: 'ns-resize', s: 'ns-resize', e: 'ew-resize', w: 'ew-resize', nw: 'nwse-resize', se: 'nwse-resize', ne: 'nesw-resize', sw: 'nesw-resize', size: 'nwse-resize', rot: 'grab', tail: 'crosshair', base: 'grab' }[hit.part] || 'move'; else if (hitSubs(p)) c = 'ns-resize'; }
+    else { const hit = hitLayer(p); if (hit) c = { move: 'move', n: 'ns-resize', s: 'ns-resize', e: 'ew-resize', w: 'ew-resize', nw: 'nwse-resize', se: 'nwse-resize', ne: 'nesw-resize', sw: 'nesw-resize', size: 'nwse-resize', rot: 'grab' }[hit.part] || 'move'; else if (hitSubs(p)) c = 'ns-resize'; }
     cv.style.cursor = c;
   }
 
@@ -445,20 +428,6 @@ export async function editorView(item, { onExit }) {
       }
       const ddx = cx - start.B.x, ddy = cy - start.B.y;
       L.x = start.x + ddx / F.W; L.y = start.y + ddy / F.H;
-      // like the plug-in, the tail keeps pointing at whoever speaks while the bubble moves (Shift: it comes along)
-      if (L.kind === 'bubble' && L.tail) { const k = e.shiftKey ? 1 : 0; L.tail.x = start.tail.x + (k * ddx) / F.W; L.tail.y = start.tail.y + (k * ddy) / F.H; }
-    } else if (L.kind === 'bubble' && ['nw', 'ne', 'se', 'sw'].includes(part)) {
-      // the opposite corner stays put; the bubble takes the size between it and the pointer, the text rewraps
-      const core = start.B.bd.core, [sx, sy] = { nw: [-1, -1], ne: [1, -1], se: [1, 1], sw: [-1, 1] }[part];
-      const fx = start.B.x - (sx * core.w) / 2, fy = start.B.y - (sy * core.h) / 2;
-      const min = start.B.bubble.size * 1.5, w = Math.max(min, Math.abs(p.x - fx)), hh = Math.max(min, Math.abs(p.y - fy));
-      const gx = p.x >= fx ? 1 : -1, gy = p.y >= fy ? 1 : -1;
-      if (e.shiftKey) L.style.size = clamp(start.size * (w / core.w), 0.005, 0.8);
-      L.w = w / F.W; L.h = hh / F.H;
-      L.x = (fx + (gx * w) / 2) / F.W; L.y = (fy + (gy * hh) / 2) / F.H;
-    } else if (part === 'base') {
-      const b = bubbleGroup(L, F).bubbles[0];
-      L.tail.root = anchorFromPoint(b, p);
     } else if (BOX_HANDLES.some((hd) => hd[0] === part)) {
       const [, hx, hy] = BOX_HANDLES.find((hd) => hd[0] === part);
       const r = (start.B.rot || 0) * Math.PI / 180, c = Math.cos(r), sn = Math.sin(r);
@@ -486,7 +455,7 @@ export async function editorView(item, { onExit }) {
       let a = Math.atan2(p.y - start.B.y, p.x - start.B.x) * 180 / Math.PI + 90;
       if (e.shiftKey) a = Math.round(a / 15) * 15; else for (const s of [-180, -90, 0, 90, 180]) if (Math.abs(a - s) < 4) a = s;
       L.rot = ((a + 540) % 360) - 180;
-    } else if (part === 'tail') { L.tail.x = p.x / F.W; L.tail.y = p.y / F.H; }
+    }
     E.changed(false);
   }
 
@@ -582,8 +551,8 @@ export async function editorView(item, { onExit }) {
     // pointerdown is held back so the words selected in the box stay selected
     const fb = (label, title, fn, on = false) => h('button.fb' + (on ? '.on' : ''), { title, on: { pointerdown: (e) => e.preventDefault(), click: (e) => { e.stopPropagation(); fn(); } } }, label);
     const editing = E.editing?.L === L;
-    const items = [h('span.fb-title', L.kind === 'bubble' ? '💬' : 'T')];
-    if (L.kind !== 'bubble') {
+    const items = [h('span.fb-title', 'T')];
+    {
       items.push(fb(h('b', 'B'), editing ? 'Bold: the selected words, or the whole caption (Ctrl B)' : 'Bold (Ctrl B)', () => format('bold'), L.style.bold));
       items.push(fb(h('i', 'I'), editing ? 'Italic: the selected words, or the whole caption (Ctrl I)' : 'Italic (Ctrl I)', () => format('italic'), L.style.italic));
       if (editing) {
@@ -603,7 +572,7 @@ export async function editorView(item, { onExit }) {
       }
       items.push(h('span.fb-sep'));
       for (const [a, ic] of [['left', '⇤'], ['center', '≡'], ['right', '⇥']]) items.push(fb(ic, 'Align ' + a, () => { L.style.align = a; E.changed(); buildFloat(); }, L.style.align === a));
-    } else for (const [id, ic, tip] of SHAPES) items.push(fb(ic, tip, () => { L.shape = id; E.changed(); buildFloat(); }, L.shape === id));
+    }
     items.push(h('span.fb-sep'));
     {
       const short = frameOf(E.doc).short;
@@ -630,11 +599,10 @@ export async function editorView(item, { onExit }) {
   function addText(kind = 'text', patch = {}) {
     const F = frameOf(E.doc);
     const L = newLayer(kind, patch);
-    if (kind === 'bubble') { const cy = (F.pic.y + F.pic.h * 0.3) / F.H; L.x = (F.pic.x + F.pic.w / 2) / F.W; L.y = cy; L.tail = { x: L.x + 0.1, y: cy + 0.25 * F.pic.h / F.H, on: true }; }
-    else {
+    {
       // into an empty band if there is one, else near the top (meme style)
       const free = ['top', 'bottom', 'left', 'right'].find((d) => F.band[d] && !E.doc.layers.some((l) => l.dock === d));
-      if (free && !patch.x) { L.dock = free; L.style = styleFrom((BAND_STYLES.find((b) => b[0] === E.doc.band.style) || [])[3] || 'clean', { color: contrastText(E.doc.band.color) }); }
+      if (free && !patch.x) { L.dock = free; L.style = bandTextStyle(); }
       else if (!patch.y) {
         // inside the picture, top first, then bottom (meme style)
         // the box sits the snapping margin away from the picture's top (or bottom) edge
@@ -659,7 +627,6 @@ export async function editorView(item, { onExit }) {
     const c = clone(L); c.id = 'ly' + Math.random().toString(36).slice(2, 9); c.dock = null;
     if (L.dock) undock(E.doc, c);
     c.x += 0.03; c.y += 0.03;
-    if (c.tail) { c.tail.x += 0.03; c.tail.y += 0.03; }
     E.doc.layers.push(c); E.select(c.id); E.changed();
   }
   function removeSel() {
@@ -684,20 +651,11 @@ export async function editorView(item, { onExit }) {
   function focusText(selectAll = false) { const L = E.selLayer(); if (L) startEdit(L, { selectAll }); }
 
   // ------------------------------------------------------------------ typing inside the box on the picture
-  const baseOf = (L) => (L.kind === 'bubble' ? { bold: L.style.bold, italic: L.style.italic, color: L.style.color } : L.style);
+  const baseOf = (L) => L.style;
   /** Lays the editor over its caption: same place, turn, font, size, colours (screen pixels). */
   function placeEditor() {
     const ed = E.editing; if (!ed) return;
     const { el, L } = ed, F = frameOf(E.doc), k = E.view.k, st = el.style;
-    if (L.kind === 'bubble') {
-      const b = bubbleGroup(L, F).bubbles[0], bd = bubbleBody(b), c = toScreen({ x: b.x, y: b.y });
-      Object.assign(st, {
-        left: c.x + 'px', top: c.y + 'px', transform: 'translate(-50%, -50%)', font: bubbleFont({ ...b, size: b.size * k }),
-        lineHeight: b.size * 1.16 * k + 'px', width: (bd.L.w + b.size * 0.7) * k + 'px', maxWidth: 'none', height: 'auto', padding: '0', whiteSpace: 'pre-wrap',
-        textAlign: 'center', color: b.color, webkitTextStroke: '', textShadow: '', letterSpacing: '', opacity: '',
-      });
-      return;
-    }
     const P = placeLayer(E.doc, L, F), S = P.S, rot = P.docked ? 0 : L.rot || 0;
     const B = drawText(null, L.text || ' ', S, P.x, P.y, P.maxW, rot, { measureOnly: true });
     const pad = textPad(S), c = toScreen({ x: B.x, y: B.y }), px = S.px * k;
@@ -712,7 +670,7 @@ export async function editorView(item, { onExit }) {
       whiteSpace: fixed || wrapW ? 'pre-wrap' : 'pre', minWidth: px * 0.6 + 'px',
       textAlign: S.align === 'justify' ? 'justify' : S.align || 'center', color: S.color, opacity: S.opacity ?? 1,
       webkitTextStroke: S.stroke && S.strokeW > 0 ? `${S.strokeW * px * 2}px ${S.stroke}` : '',
-      textShadow: S.shadow ? `${px * 0.05}px ${px * 0.07}px ${px * 0.18}px ${S.shadowColor || 'rgba(0,0,0,.65)'}` : '',
+      textShadow: S.shadow ? (() => { const D = shadowOf(S), r = D.shadowAngle * Math.PI / 180; return `${Math.cos(r) * D.shadowDist * px}px ${Math.sin(r) * D.shadowDist * px}px ${D.shadowBlur * px}px ${shadowRgba(D)}`; })() : '',
     });
   }
   /** Start typing in a caption on the picture. at: {x, y} client point for the caret, or {selectAll}. */
@@ -729,7 +687,7 @@ export async function editorView(item, { onExit }) {
     E.editing = { L, el, keep: false };
     const sync = () => {
       // like GIMP, a box that grows with its text grows downwards: its top stays put
-      const F = frameOf(E.doc), grows = L.kind !== 'bubble' && !L.dock && !L.h, h0 = grows ? layerBox(L, F).h : 0;
+      const F = frameOf(E.doc), grows = !L.dock && !L.h, h0 = grows ? layerBox(L, F).h : 0;
       L.text = htmlToMarkup(el, baseOf(L));
       if (grows) { const dh = layerBox(L, F).h - h0, r = (L.rot || 0) * Math.PI / 180; L.x += (-Math.sin(r) * dh) / 2 / F.W; L.y += (Math.cos(r) * dh) / 2 / F.H; placeEditor(); }
       redraw(); TL?.rebuild(); saveDraft(); placeFloat(); };
@@ -796,22 +754,14 @@ export async function editorView(item, { onExit }) {
     E.onMode?.(m);
   }
   E.setMode = setMode;
+  /** Undo, redo, fit and the side panel switch, in a corner of the stage (the modes are the tabs at the top). */
   function refreshTools() {
     const tb = (ic, title, fn, on = false, dis = false) => h('button.icon-btn' + (on ? '.on' : ''), { title, 'aria-label': title, disabled: dis, on: { click: fn } }, ic);
-    const items = [
-      tb('⬚', 'Crop (C)', () => setMode('crop'), E.mode === 'crop'),
-      tb('T', 'Add text (T)', () => addText('text')),
-      tb('💬', 'Add a speech bubble (B)', () => addText('bubble')),
-      tb('▤', 'Caption bands', () => { setMode('caption'); E.select(null); refreshSide(); sideBody.querySelector('.band-section')?.scrollIntoView({ block: 'start' }); }),
-    ];
-    if (isTimed(E.doc)) items.push(tb('CC', 'Add a subtitle at the playhead (S)', addSubAtPlayhead));
-    items.push(h('div.sep'),
+    stageTools.replaceChildren(
       tb('↶', 'Undo (Ctrl Z)', () => undoRedo(E.undo, E.redo), false, !E.undo.length),
       tb('↷', 'Redo (Ctrl Shift Z)', () => undoRedo(E.redo, E.undo), false, !E.redo.length),
-      tb('⤢', 'Fit the picture (double-click the empty stage)', () => { fit(); redraw(); placeFloat(); }));
-    items.push(h('div', { style: { flex: 1 } }));
-    items.push(tb('◧', 'Show or hide the side panel', () => { root.classList.toggle('hide-right'); setTimeout(resize, 10); }, !root.classList.contains('hide-right')));
-    toolcol.replaceChildren(...items);
+      tb('⤢', 'Fit the picture (double-click the empty stage)', () => { fit(); redraw(); placeFloat(); }),
+      tb('◧', 'Show or hide the side panel', () => { root.classList.toggle('hide-right'); refreshTools(); setTimeout(resize, 10); }, !root.classList.contains('hide-right')));
   }
 
   // ------------------------------------------------------------------ side panel
@@ -868,30 +818,47 @@ export async function editorView(item, { onExit }) {
     return row;
   }
 
+  const bandTextStyle = () => styleFrom(E.doc.band.style === 'polaroid' ? 'serif' : 'clean', { color: contrastText(E.doc.band.color) });
+  /** Moves the band to other sides. Captions in a side that goes away move to a new side, or onto the picture. */
+  function setBand(id) {
+    const B = E.doc.band, F0 = frameOf(E.doc), was = bandDocks(B);
+    const grp = (x) => (['left', 'right', 'both'].includes(x) ? 1 : ['top', 'bottom'].includes(x) ? 2 : 0);
+    const keepSize = grp(id) && grp(id) === grp(B.style); // Left ↔ Right keeps its width, Top ↔ Bottom its height
+    B.style = id; if (!keepSize) B.size = BAND_DEFAULT_SIZE[id] ?? B.size; applyBand(B);
+    const now = bandDocks(B);
+    const docked = E.doc.layers.filter((L) => L.dock);
+    const free = now.filter((d) => !docked.some((L) => L.dock === d));
+    for (const L of docked) {
+      if (now.includes(L.dock)) continue;
+      if (free.length) L.dock = free.shift();
+      else if (L.text === 'Your caption') E.doc.layers.splice(E.doc.layers.indexOf(L), 1); // never typed in: it goes with its band
+      else undock(E.doc, L, F0);
+    }
+    // every side of the band gets its caption (Left + Right: one on each side)
+    if (was.length < now.length || !docked.length) for (const d of free) {
+      const L = newLayer('text', { text: 'Your caption', dock: d, style: bandTextStyle() });
+      if (isTimed(E.doc) && E.timedNew) { L.a = E.t; L.b = Math.min(clipLength(E.doc), E.t + 2); }
+      E.doc.layers.push(L); E.sel = L.id;
+    }
+    if (E.sel && !E.doc.layers.some((L) => L.id === E.sel)) E.sel = null;
+    fit(); E.changed(); refreshSide();
+  }
   function bandSection() {
     const B = E.doc.band;
-    const sideSlider = (lbl, key) => slider(lbl, 0, 1.2, 0.01, B[key], (v, done) => { B[key] = v; B.style = 'custom'; E.changed(done); }, (v) => Math.round(v * 100) + '%');
+    const sideBtn = ([id, l, , ic]) => h('button.band-btn' + (B.style === id ? '.on' : ''), { title: id === 'none' ? 'No caption band' : 'Caption band: ' + l, on: { click: () => setBand(id) } }, h('span.ic', ic), h('span', l));
+    const sized = B.style !== 'none' && B.style !== 'custom';
     const sec = h('div.section.band-section', h('div.label', 'Caption band'),
-      h('div.chip-row', BAND_STYLES.map(([id, l, sides, textStyle]) => h('button.chip' + (B.style === id ? '.on' : ''), { on: { click: () => {
-        Object.assign(B, sides, { style: id });
-        if (id !== 'none' && id !== 'frame') {
-          const dir = ['top', 'bottom', 'left', 'right'].find((d) => sides[d] >= 0.2) || 'top';
-          let L = E.doc.layers.find((l) => l.dock);
-          if (!L) { L = newLayer('text', { text: 'Your caption', dock: dir }); E.doc.layers.push(L); }
-          L.dock = dir;
-          L.style = styleFrom(textStyle || 'clean', { color: contrastText(B.color) });
-          E.sel = L.id;
-        }
-        fit(); E.changed(); refreshSide();
-      } } }, l))),
-      h('div.small.muted', 'Band sizes follow the picture\'s shorter side, so the caption looks the same at any GIF width.'),
-      sideSlider('Top', 'top'), sideSlider('Bottom', 'bottom'), sideSlider('Left', 'left'), sideSlider('Right', 'right'),
+      h('div.band-sides', BAND_SIDES.map(sideBtn)),
+      sized ? slider(['top', 'bottom'].includes(B.style) ? 'Band height' : ['left', 'right', 'both'].includes(B.style) ? 'Band width' : 'Frame size', 0.05, 1.5, 0.01, B.size, (v, done) => { B.size = v; applyBand(B); E.changed(done); if (done) fit(); }, (v) => Math.round(v * 100) + '%') : null,
+      B.style === 'custom' ? h('div.small.muted', 'This draft has band sizes of its own. Pick a side to use the size slider.') : null,
       h('div.row', h('span.small.muted', 'Colour'), swatchRow(B.color, (c, done = true) => {
         const old = contrastText(B.color); B.color = c;
         // docked captions keep readable
         for (const L of E.doc.layers) if (L.dock && L.style.color === old && !L.style.stroke) L.style.color = contrastText(c);
         E.changed(done); if (done) refreshSide();
-      })));
+      })),
+      h('div.row.wrap', h('span.small.muted', 'Frames'), ...BAND_FRAMES.map(([id, l]) => h('button.chip' + (B.style === id ? '.on' : ''), { on: { click: () => setBand(id) } }, l))),
+      h('div.small.muted', 'The band size follows the picture\'s shorter side, so the caption looks the same at any GIF width.'));
     return sec;
   }
 
@@ -905,7 +872,7 @@ export async function editorView(item, { onExit }) {
   }
   function layersList() {
     const rows = E.doc.layers.map((L, i) => h('div.layer-row' + (L.id === E.sel ? '.sel' : ''), { on: { click: () => E.select(L.id) } },
-      h('span.lr-mark' + (L.kind === 'bubble' ? '.bubble' : ''), L.kind === 'bubble' ? '💬' : 'T'),
+      h('span.lr-mark', 'T'),
       h('span.nm', plainText(L.text).split('\n')[0] || '(empty)'),
       L.dock ? h('span.lr-meta', 'in ' + L.dock + ' band') : null,
       L.a != null || L.b != null ? h('span.lr-meta', `${fmtTime(L.a ?? 0)}–${fmtTime(L.b ?? clipLength(E.doc))}`) : null,
@@ -913,14 +880,27 @@ export async function editorView(item, { onExit }) {
       h('button.icon-btn.sm', { title: 'Bring forward', disabled: i === E.doc.layers.length - 1, on: { click: (e) => { e.stopPropagation(); E.doc.layers.splice(i, 1); E.doc.layers.splice(i + 1, 0, L); E.changed(); refreshSide(); } } }, '▲'),
       h('button.icon-btn.sm', { title: 'Send backward', disabled: i === 0, on: { click: (e) => { e.stopPropagation(); E.doc.layers.splice(i, 1); E.doc.layers.splice(i - 1, 0, L); E.changed(); refreshSide(); } } }, '▼')));
     return h('div.section', h('div.row', h('span.label.grow', 'Text layers'),
-      h('button.btn.small', { on: { click: () => addText('text') } }, '＋ Text'), h('button.btn.small', { on: { click: () => addText('bubble') } }, '＋ Bubble')),
+      h('button.btn.small', { on: { click: () => addText('text') } }, '＋ Text')),
     rows.length ? h('div.col', { style: { gap: '2px' } }, rows.reverse()) : h('div.small.muted', 'No text yet. ＋ Text places a caption; pick a band style below for a caption band.'));
   }
 
-  function styleControls(S, onChange, { bubble = false, refreshList } = {}) {
+  /** Drop shadow: presets, colour, opacity, blur, distance and direction (sizes follow the font size). */
+  function shadowControls(S, ch, refreshList) {
+    const out = [switchEl('Drop shadow', !!S.shadow, (v) => { S.shadow = v; ch(); refreshList?.(); })];
+    if (!S.shadow) return out;
+    const D = shadowOf(S);
+    out.push(h('div.chip-row', SHADOW_PRESETS.map(([id, l, p]) => h('button.chip' + (Object.entries(p).every(([k, v]) => D[k] === v) ? '.on' : ''), { on: { click: () => { Object.assign(S, p); ch(); refreshList?.(); } } }, l))));
+    out.push(h('div.row', h('span.small.muted', 'Colour'), swatchRow(D.shadowColor, (c, d = true) => { S.shadowColor = c; ch(d); if (d) refreshList?.(); })));
+    out.push(slider('Shadow opacity', 0.05, 1, 0.01, D.shadowAlpha, (v, d) => { S.shadowAlpha = v; ch(d); }, (v) => Math.round(v * 100) + '%'));
+    out.push(slider('Blur', 0, 1, 0.01, D.shadowBlur, (v, d) => { S.shadowBlur = v; ch(d); }, (v) => Math.round(v * 100) + '%'));
+    out.push(slider('Distance', 0, 0.6, 0.005, D.shadowDist, (v, d) => { S.shadowDist = v; ch(d); }, (v) => Math.round(v * 100) + '%'));
+    out.push(slider('Direction', 0, 359, 1, D.shadowAngle, (v, d) => { S.shadowAngle = v; ch(d); }, (v) => v + '°'));
+    return out;
+  }
+  function styleControls(S, onChange, { refreshList } = {}) {
     const ch = (done = true) => { onChange(done); };
     const out = [];
-    if (!bubble) out.push(h('div.chip-row', TEXT_STYLES.map(([id, l]) => h('button.chip', { on: { click: () => { Object.assign(S, styleFrom(id), { align: S.align }); ch(); refreshList?.(); } } }, l))));
+    out.push(h('div.chip-row', TEXT_STYLES.map(([id, l]) => h('button.chip', { on: { click: () => { Object.assign(S, styleFrom(id), { align: S.align }); ch(); refreshList?.(); } } }, l))));
     // font size in pixels of the picture (it scales with the export's width, like everything else)
     const short = frameOf(E.doc).short, pxOf = () => Math.max(1, Math.round(S.size * short));
     const sizeS = slider('Size', 4, Math.max(40, Math.round(short * 0.4)), 1, pxOf(), (v, d) => { S.size = v / short; ch(d); sizeN.querySelector('input').value = v; }, () => '');
@@ -932,21 +912,17 @@ export async function editorView(item, { onExit }) {
       h('button.btn.small' + (S.italic ? '.on' : ''), { title: 'Italic', on: { click: (e) => { S.italic = !S.italic; e.currentTarget.classList.toggle('on', S.italic); ch(); } } }, h('i', 'I'))));
     out.push(h('div.row', sizeS, sizeN));
     out.push(h('div.row', h('span.small.muted', 'Text'), swatchRow(S.color, (c, d = true) => { S.color = c; ch(d); if (d) refreshList?.(); })));
-    if (!bubble) {
+    {
       out.push(h('div.row.wrap', switchEl('Outline', !!S.stroke, (v) => { S.stroke = v ? (S.stroke || '#000000') : null; if (v && !S.strokeW) S.strokeW = 0.08; ch(); refreshList?.(); }),
-        S.stroke ? colorField('', S.stroke, (v, d) => { S.stroke = v; ch(d); }) : null,
-        switchEl('Shadow', !!S.shadow, (v) => { S.shadow = v; ch(); })));
+        S.stroke ? colorField('', S.stroke, (v, d) => { S.stroke = v; ch(d); }) : null));
       if (S.stroke) out.push(slider('Outline width', 0, 0.3, 0.005, S.strokeW, (v, d) => { S.strokeW = v; ch(d); }, (v) => Math.round(v * 100) + '%'));
+      out.push(...shadowControls(S, ch, refreshList));
       out.push(h('div.row.wrap', switchEl('Background box', !!S.bg, (v) => { S.bg = v ? (S.bg || '#000000') : null; ch(); refreshList?.(); }),
         S.bg ? colorField('', S.bg, (v, d) => { S.bg = v; ch(d); }) : null));
       if (S.bg) out.push(slider('Box opacity', 0.1, 1, 0.01, S.bgAlpha ?? 1, (v, d) => { S.bgAlpha = v; ch(d); }, (v) => Math.round(v * 100) + '%'));
       out.push(h('div.row', h('span.small.muted', 'Align'), seg([['left', '⇤'], ['center', '≡'], ['right', '⇥'], ['justify', '☰']], S.align, (v) => { S.align = v; ch(); })));
       out.push(slider('Line spacing', 0.8, 2, 0.01, S.lineH, (v, d) => { S.lineH = v; ch(d); }, (v) => v.toFixed(2)));
       out.push(slider('Letter spacing', -0.05, 0.3, 0.005, S.letter || 0, (v, d) => { S.letter = v; ch(d); }, (v) => (v * 100).toFixed(1) + '%'));
-    } else {
-      out.push(h('div.row', h('span.small.muted', 'Fill'), swatchRow(S.bg || '#ffffff', (c, d = true) => { S.bg = c; ch(d); if (d) refreshList?.(); })));
-      out.push(h('div.row.wrap', switchEl('Outline', !!S.stroke, (v) => { S.stroke = v ? '#111111' : null; ch(); refreshList?.(); }), S.stroke ? colorField('', S.stroke, (v, d) => { S.stroke = v; ch(d); }) : null));
-      if (S.stroke) out.push(slider('Outline width', 0.01, 0.2, 0.005, S.strokeW, (v, d) => { S.strokeW = v; ch(d); }, (v) => Math.round(v * 100) + '%'));
     }
     out.push(slider('Opacity', 0.1, 1, 0.01, S.opacity ?? 1, (v, d) => { S.opacity = v; ch(d); }, (v) => Math.round(v * 100) + '%'));
     return out;
@@ -982,21 +958,11 @@ export async function editorView(item, { onExit }) {
   function layerPanel(L) {
     const out = [];
     out.push(h('div.section.sel-section',
-      h('div.row', h('span.label.grow', L.kind === 'bubble' ? 'Speech bubble' : 'Text'), h('button.btn.small.danger', { on: { click: removeSel } }, '🗑 Delete')),
+      h('div.row', h('span.label.grow', 'Text'), h('button.btn.small.danger', { on: { click: removeSel } }, '🗑 Delete')),
       E.editing?.L === L
         ? h('div.small.muted', 'Typing in the box on the picture. Select words to make them bold, italic, underlined or coloured with the bar above it. Esc or a click outside finishes.')
         : h('div.edit-hint', h('button.btn.small.primary', { on: { click: () => startEdit(L) } }, '✎ Type in the box'), h('span.small.muted', 'or click the selected caption on the picture.'))));
-    if (L.kind === 'bubble') {
-      out.push(h('div.section', h('div.label', 'Bubble'),
-        h('div.shape-btns', SHAPES.map(([id, ic, tip]) => h('button.icon-btn' + (L.shape === id ? '.on' : ''), { title: tip, on: { click: () => { L.shape = id; E.changed(); refreshSide(); } } }, ic))),
-        switchEl('Tail', !!L.tail?.on, (v) => { L.tail.on = v; E.changed(); refreshSide(); }),
-        L.tail?.on ? h('div.small.muted', 'Drag the round handle to aim the tail, and the yellow diamond to move where it leaves the bubble (double-click the diamond: from the centre again). The tail stays put when you move the bubble; hold Shift to bring it along.') : null,
-        h('div.row.wrap',
-          L.w || L.h ? h('button.btn.small', { title: 'Let the bubble take the size of its text again', on: { click: () => { L.w = null; L.h = null; E.changed(); refreshSide(); } } }, '↺ Fit to text') : null,
-          L.tail?.root ? h('button.btn.small', { title: 'The tail leaves the bubble on the way from its centre', on: { click: () => { L.tail.root = null; E.changed(); refreshSide(); } } }, '↺ Tail from the centre') : null),
-        h('div.small.muted', 'Drag the corners to reshape the bubble; the text rewraps inside (Shift: the text grows with it).'),
-        ...styleControls(L.style, (d) => E.changed(d), { bubble: true, refreshList: refreshSide })));
-    } else {
+    {
       out.push(h('div.section', h('div.label', 'Look'), ...styleControls(L.style, (d) => E.changed(d), { refreshList: refreshSide })));
       const F = frameOf(E.doc);
       const bands = ['top', 'bottom', 'left', 'right'].filter((d) => F.band[d]);
@@ -1094,7 +1060,6 @@ export async function editorView(item, { onExit }) {
     else if (k === 'o' || k === 'O') isTimed(E.doc) && E.setTrimAt('b');
     else if (k === 's' || k === 'S') isTimed(E.doc) && addSubAtPlayhead();
     else if (k === 't' || k === 'T') { e.preventDefault(); addText('text'); } // (the key must not type into the new box)
-    else if (k === 'b' || k === 'B') { e.preventDefault(); addText('bubble'); }
     else if (k === 'c' || k === 'C') setMode(E.mode === 'crop' ? 'caption' : 'crop');
     else if (k === 'Delete' || k === 'Backspace') { if (E.sel) { e.preventDefault(); removeSel(); } }
     else if (k === 'Escape') { if (E.sel) E.select(null); else if (E.mode === 'crop') setMode('caption'); }
